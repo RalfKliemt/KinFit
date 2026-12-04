@@ -27,6 +27,7 @@
 #pragma once
 
 #include "KinFitParticle.h"
+#include "KinFitTrajectory.h"
 
 #include <TLorentzVector.h>
 #include <TMath.h>
@@ -77,6 +78,18 @@ inline TMatrixD covariance(double p, const Resolution &res) {
   return cov;
 }
 
+/** Smearing can push theta out of [0, pi] for tracks close to the z axis.
+ *  (-theta, phi + pi, -R) is the same line; bring the parameters back into
+ *  range consistently (keeping R would describe a different track). */
+inline void normaliseTrack(double &theta, double &phi, double &R) {
+  if (theta < 0 || theta > TMath::Pi()) {
+    theta = theta < 0 ? -theta : TMath::TwoPi() - theta;
+    phi += TMath::Pi();
+    R = -R;
+  }
+  phi = TVector2::Phi_mpi_pi(phi);
+}
+
 /** Exact (unsmeared) straight track from vertex `v`. */
 inline KinFitParticle exactTrack(const TLorentzVector &truth,
                                  const TVector3 &v, const Resolution &res) {
@@ -96,14 +109,17 @@ inline KinFitParticle smearedTrack(const TLorentzVector &truth,
   straightRZ(v, truth.Vect(), R, Z);
   const double invP = 1.0 / truth.P();
   const double mInvP = rnd.Gaus(invP, res.relInvP * invP);
-  const double mTheta = rnd.Gaus(truth.Theta(), res.theta);
-  const double mPhi = rnd.Gaus(truth.Phi(), res.phi);
+  double mTheta = rnd.Gaus(truth.Theta(), res.theta);
+  double mPhi = rnd.Gaus(truth.Phi(), res.phi);
+  double mR = rnd.Gaus(R, res.R);
+  const double mZ = rnd.Gaus(Z, res.Z);
+  normaliseTrack(mTheta, mPhi, mR);
   const double p = 1.0 / mInvP;
   TLorentzVector lv;
   lv.SetXYZM(p * std::sin(mTheta) * std::cos(mPhi),
              p * std::sin(mTheta) * std::sin(mPhi), p * std::cos(mTheta),
              truth.M());
-  KinFitParticle cand(lv, rnd.Gaus(R, res.R), rnd.Gaus(Z, res.Z));
+  KinFitParticle cand(lv, mR, mZ);
   cand.setCovariance(covariance(truth.P(), res));
   return cand;
 }
@@ -171,6 +187,65 @@ inline KinFitParticle helixTrackAtPCA(const TVector3 &v, const TVector3 &p,
   KinFitParticle cand(lv, R, zPCA);
   cand.setCharge(q);
   return cand;
+}
+
+/** Charged track with charge q from vertex `v` in any field: the truth
+ *  (1/p, theta, phi, R, Z) at the transverse PCA to the z axis (as
+ *  KinFitTrajectory::trackParameters), optionally smeared. */
+inline KinFitParticle fieldTrack(const TLorentzVector &truth,
+                                 const TVector3 &v, int q,
+                                 const KinFitField *field,
+                                 const Resolution &res,
+                                 TRandom3 *rnd = nullptr) {
+  double invP, theta, phi, R, Z;
+  KinFitTrajectory(v, truth.Vect(), q, field)
+      .trackParameters(invP, theta, phi, R, Z);
+  if (rnd) {
+    invP = rnd->Gaus(invP, res.relInvP * invP);
+    theta = rnd->Gaus(theta, res.theta);
+    phi = rnd->Gaus(phi, res.phi);
+    R = rnd->Gaus(R, res.R);
+    Z = rnd->Gaus(Z, res.Z);
+    normaliseTrack(theta, phi, R);
+  }
+  const double p = 1. / invP;
+  TLorentzVector lv;
+  lv.SetXYZM(p * std::sin(theta) * std::cos(phi),
+             p * std::sin(theta) * std::sin(phi), p * std::cos(theta),
+             truth.M());
+  KinFitParticle cand(lv, R, Z);
+  cand.setCharge(q);
+  cand.setCovariance(covariance(truth.P(), res));
+  return cand;
+}
+
+/** Resolution of a neutral hit: sigma(E)/E and the hit position. */
+struct NeutralResolution {
+  double relE = 0.03;
+  double xy = 3.0;
+  double z = 3.0;
+};
+
+/** Neutral from vertex `v` hitting a detector `distance` mm away along its
+ *  momentum; energy and hit optionally smeared. `origin` is the production
+ *  point the particle assumes for its direction (hit - origin). */
+inline KinFitParticle neutralHit(const TLorentzVector &truth,
+                                 const TVector3 &v, double distance,
+                                 const NeutralResolution &res,
+                                 TRandom3 *rnd = nullptr,
+                                 const TVector3 &origin = TVector3()) {
+  TVector3 hit = v + distance * truth.Vect().Unit();
+  double E = truth.E();
+  if (rnd) {
+    E = rnd->Gaus(E, res.relE * truth.E());
+    hit.SetXYZ(rnd->Gaus(hit.X(), res.xy), rnd->Gaus(hit.Y(), res.xy),
+               rnd->Gaus(hit.Z(), res.z));
+  }
+  TMatrixD cov(4, 4);
+  cov(0, 0) = std::pow(res.relE * truth.E(), 2);
+  cov(1, 1) = cov(2, 2) = res.xy * res.xy;
+  cov(3, 3) = res.z * res.z;
+  return KinFitParticle::fromNeutralHit(E, truth.M(), hit, cov, origin);
 }
 
 /** Parameter vector (1/p, theta, phi, R, Z) of a set of particles, laid out
