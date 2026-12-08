@@ -14,6 +14,7 @@ import math
 import os
 
 from .setup import ROOT, load_kinfit
+from .timing import TIMER
 
 CM = 10.     # cm -> mm
 GEV = 1000.  # GeV -> MeV
@@ -43,8 +44,10 @@ class Track:
                (round(at.X(), 6), round(at.Y(), 6), round(at.Z(), 6)))
         if key not in self._kin:
             kp = ROOT.KinFitParticle()
-            ok = (self.state.toParticle(kp, 0., field) if at is None else
-                  self.state.toParticleAt(kp, 0., field, at))
+            with TIMER("track -> KinFit (PCA)" if at is None else
+                       "track -> KinFit (at vertex)"):
+                ok = (self.state.toParticle(kp, 0., field) if at is None else
+                      self.state.toParticleAt(kp, 0., field, at))
             self._kin[key] = kp if ok else None
         base = self._kin[key]
         if base is None:
@@ -171,6 +174,10 @@ class CbmReader:
         return [f.EvalInstance(i) for i in range(n)]
 
     def read(self, entry):
+        with TIMER("read event"):
+            return self._read(entry)
+
+    def _read(self, entry):
         self.reco.LoadTree(entry)
         self.reco.GetEntry(entry)
         ev = Event(entry)

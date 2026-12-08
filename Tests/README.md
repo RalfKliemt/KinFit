@@ -30,6 +30,34 @@ comparison), `--field-scale`, `--lambda-chi2`, `--target-z`, `--out`.
 
 Data layout: `data/<channel>/<energy>/{tra,raw,reco}/<run>/<run>.*.root`.
 
+## Processing speed
+
+At the end of a run `analysis.py` prints a timing table: wall time per
+stage, calls, ms per event, µs per call and the slowest call. It also prints
+the median, 90 %, 99 % and maximum time per event. The same table goes into
+the output file as TTree `timing`, one entry per stage. `--slow 0.5` lists
+the events that take longer than 0.5 s. The timers come from
+`kinfit_cbm/timing.py` (`with TIMER("name"): ...`).
+
+Run 1 of pKL 10 GeV (5000 events, Apple M1 Max, field map) took 43 s in
+total, 116 events/s or 8.6 ms/event:
+
+| Stage | ms/event | µs/call |
+| --- | --- | --- |
+| Λ mass + vertex fit, all p π⁻ pairs | 6.1 | 5070 |
+| ↳ failed (wrong pairs) | 5.3 | 6940 |
+| ↳ converged | 0.84 | 1880 |
+| reading the event | 0.52 | 516 |
+| track → KinFit at the PCA (field transport + Jacobian) | 0.47 | 309 |
+| primary-vertex fit | 0.27 | 308 |
+| track → KinFit at a vertex | 0.19 | 108 |
+| 4C / 5C / Λ mass-only fits | 0.07 | 17–28 |
+
+The median event takes 0.5 ms and the 99 % quantile 79 ms. The time goes into
+fitting wrong p π⁻ pairs in the field map. A cheap preselection (DCA of the
+pair, vertex z) before the vertex fit would remove most of it. With B = 0
+the run takes 8 s.
+
 ## Magnetic field: what the data provide
 
 The transport writes a `CbmFieldPar` container to every run's

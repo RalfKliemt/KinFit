@@ -45,6 +45,7 @@ from kinfit_cbm.field import cbm_field  # noqa: E402
 from kinfit_cbm.ntuple import Ntuple  # noqa: E402
 from kinfit_cbm.reader import GEV, CbmReader, mass_of  # noqa: E402
 from kinfit_cbm.setup import ROOT  # noqa: E402
+from kinfit_cbm.timing import TIMER  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Particles and channels
@@ -103,7 +104,7 @@ def store_fit(ntp, pre, fit):
     ntp.Column(f"{pre}ndf", fit["ndf"])
 
 
-def run_fit(particles, setup, field=None, start=None, vertex=False,
+def run_fit(label, particles, setup, field=None, start=None, vertex=False,
             region=None):
     """KinFitter on `particles` with constraints added by setup(fitter).
     Returns dict(conv, chi2, prob, ndf, daughters [KinFitParticle],
@@ -117,10 +118,14 @@ def run_fit(particles, setup, field=None, start=None, vertex=False,
         f.setVertexRegion(*region)
     setup(f)
     ok = False
+    t0 = time.perf_counter()
     try:
         ok = f.fit()
     except Exception as e:  # noqa: BLE001  (std::exception from C++)
         print(f"  fit exception: {e}")
+    dt = time.perf_counter() - t0
+    TIMER.add(f"fit {label}", dt)
+    TIMER.add(f"fit {label} ({'converged' if ok else 'failed'})", dt)
     r = {"conv": bool(ok and f.isConverged()), "chi2": f.getChi2(),
          "prob": f.getProb(), "ndf": f.getNDF(), "vertex": None,
          "daughters": [ROOT.KinFitParticle(f.getDaughter(i))
@@ -235,7 +240,7 @@ class Analysis:
         self.ntp = Ntuple("n", f"{args.channel} exclusive", out)
         self.ntpbest = Ntuple("nbest", f"{args.channel} exclusive, best "
                               "candidate per event", out)
-        self.timing = {}
+        self.event_times = []  # wall time per event (read + analysis)
 
     # ---- Lambda -> p pi- -------------------------------------------------
     def lambdas(self, ev, pos, neg):
@@ -248,7 +253,7 @@ class Analysis:
                 if k0 is None or k1 is None:
                     continue
                 # mass + common vertex in the field (2C)
-                fitV = run_fit([k0, k1],
+                fitV = run_fit("Lambda mass+vtx", [k0, k1],
                                lambda f: f.addMassVtxConstraint(self.mL),
                                self.field, vertex=True,
                                region=self.lam_region)
@@ -258,7 +263,7 @@ class Analysis:
                 a1 = tm.kinfit(d1.mass, self.field, v) if v else k1
                 if a0 is None or a1 is None:
                     a0, a1 = k0, k1
-                fit = run_fit([a0, a1],
+                fit = run_fit("Lambda mass", [a0, a1],
                               lambda f: f.addMassConstraint(self.mL))
                 lam = Composite(LAMBDA, [d0, d1], vertex=v, fitV=fitV,
                                 fit=fit, at=(a0, a1), pca=(k0, k1))
@@ -335,7 +340,7 @@ class Analysis:
             kp = [lf.track.kinfit(lf.mass, self.field) for lf in prim_leaves]
             if any(k is None for k in kp):
                 continue
-            pv_fit = run_fit(kp, lambda f: f.addCommonVertexConstraint(),
+            pv_fit = run_fit("primary vertex", kp, lambda f: f.addCommonVertexConstraint(),
                              self.field, self.target, vertex=True,
                              region=self.pv_region)
             pv = pv_fit["vertex"] if pv_fit["conv"] else self.target
@@ -348,14 +353,14 @@ class Analysis:
             # order as in the notebook: Lambda daughters, (K-), primaries
             order = ins[:2] + (ins[-1:] if km else []) + \
                 (ins[2:-1] if km else ins[2:])
-            fit4 = run_fit(order, lambda f: f.add4Constraint(self.initsys))
+            fit4 = run_fit("4C", order, lambda f: f.add4Constraint(self.initsys))
 
             def setup5(f):
                 f.add4Constraint(self.initsys)
                 f.setUseCandInFit(0)
                 f.setUseCandInFit(1)
                 f.addMassConstraint(self.mL)
-            fit5 = run_fit(order, setup5)
+            fit5 = run_fit("5C", order, setup5)
 
             self.store_exclusive(self.ntp, head, prim, lam, km, pv_fit, pv,
                                  order, fit4, fit5)
@@ -445,7 +450,8 @@ class Analysis:
             return
         pos = [t for t in tracks if t.charge > 0]
         neg = [t for t in tracks if t.charge < 0]
-        lambdas = self.lambdas(ev, pos, neg)
+        with TIMER("stage: Lambda candidates"):
+            lambdas = self.lambdas(ev, pos, neg)
         if not lambdas:
             return
         by_pid = {PROTON: pos, KP: pos, KM: neg}
@@ -470,7 +476,8 @@ class Analysis:
                     store_mc_leaf(self.ntpXi, "d1", kmLeaf)
                     self.ntpXi.Column("mclamtruth", lambda_truth(lam))
                     self.ntpXi.DumpData()
-        self.exclusive(ev, by_pid, lambdas)
+        with TIMER("stage: exclusive"):
+            self.exclusive(ev, by_pid, lambdas)
 
 
 def parse_runs(s):
@@ -539,15 +546,28 @@ def main():
             print(f"  event {i}/{n}  ({el:.0f} s, nL {ana.ntpL.entries()}, "
                   f"n {ana.ntp.entries()}, nbest {ana.ntpbest.entries()})",
                   flush=True)
-        te = time.time()
-        ana.event(reader.read(i))
-        if args.slow > 0 and time.time() - te > args.slow:
-            print(f"  slow event {i}: {time.time() - te:.1f} s", flush=True)
+        te = time.perf_counter()
+        ev = reader.read(i)
+        with TIMER("event"):
+            ana.event(ev)
+        dt = time.perf_counter() - te
+        ana.event_times.append(dt)
+        if args.slow > 0 and dt > args.slow:
+            print(f"  slow event {i}: {dt:.1f} s", flush=True)
+    wall = time.time() - t0
+    nproc = n - args.first
     for t in (ana.ntpL, ana.ntpXi, ana.ntp, ana.ntpbest):
         t.Write(out)
+    TIMER.write(out, nproc, wall)
     out.Close()
-    print(f"done: {n} events in {time.time() - t0:.0f} s -> {out_name}; "
+    print(f"done: {nproc} events in {wall:.0f} s -> {out_name}; "
           f"{reader.n_bad_cov} tracks with a corrupt covariance skipped")
+    TIMER.report(nproc, wall)
+    et = sorted(ana.event_times)
+    if et:
+        q = lambda f: 1e3 * et[min(int(f * len(et)), len(et) - 1)]  # noqa
+        print(f"  time per event [ms]: median {q(0.5):.2f}, 90% {q(0.9):.2f}, "
+              f"99% {q(0.99):.1f}, max {1e3 * et[-1]:.0f}")
 
 
 if __name__ == "__main__":
