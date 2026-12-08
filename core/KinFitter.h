@@ -155,6 +155,9 @@ private:
   /** Reference point (-R sin(phi), R cos(phi), Z) of particle q. */
   TVector3 referencePoint(int q) const;
   bool fHasStartVertex = false;
+  bool fHasVertexRegion = false;       //! see setVertexRegion()
+  double fVertexRegionMin[3] = {0, 0, 0}; //!
+  double fVertexRegionMax[3] = {0, 0, 0}; //!
   TVector3 fStartVertex;
   /** The iteration from the start values xi0. */
   Bool_t fitFrom(const TMatrixD &xi0);
@@ -248,6 +251,17 @@ public:
     fHasStartVertex = true;
   }
 
+  /** @brief Box [mm] the common vertex must stay in during the iteration;
+   * a fit whose vertex leaves it fails (and fit() tries the other start
+   * vertices). Bounds the work for wrong track combinations; default: no
+   * limit. */
+  void setVertexRegion(const TVector3 &min, const TVector3 &max) {
+    for (int j = 0; j < 3; ++j) {
+      fVertexRegionMin[j] = min[j];
+      fVertexRegionMax[j] = max[j];
+    }
+    fHasVertexRegion = true;
+  }
   /** @brief Mass constraints without explicit selection use only the first
    * `number` particles. */
   void setNumberOfExclusiveCandidates(int number) { fNExclusive = number; }

@@ -75,7 +75,9 @@ KinFitTrajectory KinFitTrajectory::fromTrackParameters(
 }
 
 KinFitTrajectory::Vec KinFitTrajectory::field(const Vec &r) const {
-  return fromT(fField->getField(r[0], r[1], r[2]));
+  Vec b;
+  fField->getField(r.data(), b.data());
+  return b;
 }
 
 void KinFitTrajectory::init() {

@@ -59,6 +59,7 @@ public:
                   const TVector3 &centre = TVector3(), double scale = 1.);
 
   TVector3 getField(double x, double y, double z) const override;
+  void getField(const double r[3], double b[3]) const override;
   using KinFitField::getField;
   KinFitField *clone() const override { return new KinFitFieldGrid(*this); }
 

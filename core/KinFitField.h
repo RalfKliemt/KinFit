@@ -37,6 +37,16 @@ public:
     return getField(pos.X(), pos.Y(), pos.Z());
   }
 
+  /** @brief Field [T] at r [mm] as plain arrays. Used in the Runge-Kutta
+   * loops (TVector3 is a TObject: a temporary per call is expensive);
+   * override for speed, the default calls getField(x, y, z). */
+  virtual void getField(const double r[3], double b[3]) const {
+    const TVector3 v = getField(r[0], r[1], r[2]);
+    b[0] = v.X();
+    b[1] = v.Y();
+    b[2] = v.Z();
+  }
+
   /** @brief True if the field is the same everywhere. Tracks in a uniform
    * field are exact helices (no numerical propagation needed). */
   virtual bool isUniform() const { return false; }

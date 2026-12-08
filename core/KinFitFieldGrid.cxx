@@ -76,22 +76,30 @@ bool KinFitFieldGrid::isInside(double x, double y, double z) const {
 }
 
 TVector3 KinFitFieldGrid::getField(double x, double y, double z) const {
+  const double r[3] = {x, y, z};
+  double b[3];
+  getField(r, b);
+  return TVector3(b[0], b[1], b[2]);
+}
+
+void KinFitFieldGrid::getField(const double r[3], double B[3]) const {
   const Data &d = *fData;
   double u[3], s[3];
-  local(x, y, z, u, s);
+  local(r[0], r[1], r[2], u, s);
   int i[3];
   double f[3];
   for (int k = 0; k < 3; ++k) {
     const double g = (u[k] - d.min[k]) / d.step[k];
-    if (!(g >= 0. && g <= d.n[k] - 1.))
-      return TVector3(0., 0., 0.); // outside the map (or NaN)
+    if (!(g >= 0. && g <= d.n[k] - 1.)) {
+      B[0] = B[1] = B[2] = 0.; // outside the map (or NaN)
+      return;
+    }
     // the last grid point belongs to the last cell
     i[k] = std::min(int(g), d.n[k] - 2);
     f[k] = g - i[k];
   }
   const size_t nyz = size_t(d.n[1]) * d.n[2], nz = d.n[2];
   const size_t i000 = i[0] * nyz + i[1] * nz + i[2];
-  double B[3];
   for (int c = 0; c < 3; ++c) {
     const float *a = d.b[c].data();
     const double b00 = a[i000] + (a[i000 + nyz] - a[i000]) * f[0];
@@ -120,5 +128,4 @@ TVector3 KinFitFieldGrid::getField(double x, double y, double z) const {
     B[2] *= s[1] * s[2];
     break;
   }
-  return TVector3(B[0], B[1], B[2]);
 }

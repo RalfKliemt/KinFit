@@ -874,6 +874,13 @@ Bool_t KinFitter::fit() {
                     << start.Y() << ", " << start.Z() << ") gave prob "
                     << fProb << std::endl;
       } else {
+        // TMatrixD::operator= needs equal shapes: an early failure of the
+        // alternative fit can leave them different
+        for (TMatrixD KinFitter::*m :
+             {&KinFitter::y, &KinFitter::x, &KinFitter::V, &KinFitter::Vx,
+              &KinFitter::fYFit, &KinFitter::fVFit, &KinFitter::fVxy,
+              &KinFitter::fVMiss, &KinFitter::fVertexCov})
+          (this->*m).ResizeTo(best.*m);
         *this = best;
       }
       if (ok && fProb >= 1e-6)
@@ -949,6 +956,23 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
     }
 
     const TMatrixD neu_alpha = alpha0 - V0DT * lambda;
+
+    // Vertex outside the allowed region: give up (fit() then tries the
+    // other start vertices). Wrong track combinations otherwise wander off
+    // by metres, where every closest-approach search in a field map costs
+    // long Runge-Kutta paths.
+    if (fCommonVertex && fHasVertexRegion) {
+      const int vo = vertexOffset();
+      for (int j = 0; j < 3; ++j) {
+        const double c = neu_xi(vo + j, 0);
+        if (!(c >= fVertexRegionMin[j] && c <= fVertexRegionMax[j])) {
+          if (fVerbose > 0)
+            std::cout << "KinFitter::fit(): vertex left the region"
+                      << std::endl;
+          return kFALSE;
+        }
+      }
+    }
 
     // chi2 = da^T V0^-1 da + 2 lambda^T f(alpha_new, xi_new). With
     // da = V0 D^T lambda the first term is lambda^T (D V0 D^T) lambda, so V0
