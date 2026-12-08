@@ -5,3 +5,4 @@ TODO.md
 log.txt
 __pycache__/
 *.pyc
+*.root

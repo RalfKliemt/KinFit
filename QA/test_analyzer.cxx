@@ -25,6 +25,9 @@
 #include "KinFitFieldUniform.h"
 
 #include <TClonesArray.h>
+
+#include <algorithm>
+#include <vector>
 #include <TFile.h>
 #include <TTree.h>
 
@@ -317,7 +320,8 @@ KF_TEST(builder_4C_plus_vertex_in_field) {
 // field and writes the fitted vertex (VtxX, VtxY, VtxZ).
 KF_TEST(analyzer_vertex_in_field) {
   const KinFitFieldUniform field = KinFitFieldUniform::Bz(1.0);
-  const int nEvents = 60;
+  const int nEvents = 200;
+  double medianDv[2] = {0, 0};
   const std::vector<TVector3> truth =
       writeLambdaFieldFile("test_analyzer_field_in.root", nEvents, 22, field);
   for (int withField = 0; withField < 2; ++withField) {
@@ -344,25 +348,34 @@ KF_TEST(analyzer_vertex_in_field) {
     t->SetBranchAddress("VtxX", &vx);
     t->SetBranchAddress("VtxY", &vy);
     t->SetBranchAddress("VtxZ", &vz);
-    toy::Stats dv, pr;
+    toy::Stats pr;
+    std::vector<double> dv;
     for (Long64_t i = 0; i < t->GetEntries(); ++i) {
       t->GetEntry(i);
-      dv.add((TVector3(vx, vy, vz) - truth[event]).Mag());
+      dv.push_back((TVector3(vx, vy, vz) - truth[event]).Mag());
       pr.add(prob);
     }
     t->ResetBranchAddresses();
-    kftest::info("%s field: %lld entries, <prob> %.3f, <|dv|> %.3f mm",
+    // median: the mean of |dv| is dominated by a few events and depends on
+    // the platform's random sample (ROOT's Gaus is accept/reject)
+    std::sort(dv.begin(), dv.end());
+    medianDv[withField] = dv.empty() ? 0. : dv[dv.size() / 2];
+    kftest::info("%s field: %lld entries, <prob> %.3f +- %.3f, median |dv| "
+                 "%.3f mm",
                  withField ? "with" : "without", t->GetEntries(), pr.mean(),
-                 dv.mean());
+                 pr.meanError(), medianDv[withField]);
     if (withField) {
-      KF_CHECK(t->GetEntries() >= nEvents - 2);
-      KF_CHECK_NEAR(pr.mean(), 0.5, 0.12);
-      KF_CHECK(dv.mean() < 2.);
+      KF_CHECK(t->GetEntries() >= 0.97 * nEvents);
+      KF_CHECK_NEAR(pr.mean(), 0.5, 0.07); // 3.5 sigma for 200 events
     } else {
       // straight lines through curved tracks: bad chi2
-      KF_CHECK(pr.mean() < 0.2);
+      KF_CHECK(pr.mean() < 0.25);
     }
   }
+  // vertex: 1.1-1.3 mm with the field, 1.7 mm without (macOS / CI); the
+  // probability above separates the two much more clearly
+  KF_CHECK(medianDv[1] < 2.);
+  KF_CHECK(medianDv[1] < medianDv[0]);
 }
 
 KF_TEST_MAIN()

@@ -78,7 +78,7 @@ KF_TEST(lines_exact_intersection) {
     worst = std::max(worst, (finder.getVertex() - v).Mag());
   }
   kftest::info("worst |vertex - truth| = %g mm", worst);
-  KF_CHECK(worst < 1e-4);
+  KF_CHECK(worst < 1e-9); // exact lines (double precision)
 }
 
 KF_TEST(lines_parallel_tracks_fail_cleanly) {
@@ -163,7 +163,8 @@ KF_TEST(helix_zero_field_equals_lines) {
       c.setCharge(1);
     KinFitVertexFinderField helix(cands, 0.0);
     KinFitVertexFinder line(cands);
-    KF_CHECK_NEAR((helix.getVertex() - line.getVertex()).Mag(), 0, 1e-5);
+    // both exact (the straight-line finder used a float matrix product)
+    KF_CHECK_NEAR((helix.getVertex() - line.getVertex()).Mag(), 0, 1e-9);
   }
 }
 
