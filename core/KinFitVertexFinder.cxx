@@ -128,7 +128,12 @@ void KinFitVertexFinder::findVertex() {
       for (int j = 0; j < 3; j++)
         fM(i, j) = fM(i, j) / (det);
     }
-    fVertex = fM * fB;
+    // (TMatrixD * TVector3 would use ROOT's operator*(const TMatrix &, ...)
+    // for single-precision TMatrixF: errors of ~1e-7 relative.)
+    double v[3];
+    for (int i = 0; i < 3; i++)
+      v[i] = fM(i, 0) * fB.X() + fM(i, 1) * fB.Y() + fM(i, 2) * fB.Z();
+    fVertex.SetXYZ(v[0], v[1], v[2]);
   }
 }
 

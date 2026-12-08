@@ -15,7 +15,8 @@
 //****************************************************************************
 
 // Tests for KinFitTrajectory: helix vs Runge-Kutta, closest approach,
-// track-parameter round trip.
+// track-parameter round trip, Jacobian of the closest approach, conversion
+// of a track state on a z plane (KinFitTrackStateZ).
 
 #include "KinFitTest.h"
 #include "ToyTracks.h"
@@ -23,6 +24,7 @@
 #include "KinFitFieldByZ.h"
 #include "KinFitFieldFunction.h"
 #include "KinFitFieldUniform.h"
+#include "KinFitTrackStateZ.h"
 #include "KinFitTrajectory.h"
 
 #include <TH1D.h>
@@ -177,6 +179,198 @@ KF_TEST(track_parameters_match_toy_helix) {
     KF_CHECK_NEAR(TVector2::Phi_mpi_pi(phi - ref.Phi()), 0, 1e-9);
     KF_CHECK_NEAR(R, ref.getR(), 1e-6);
     KF_CHECK_NEAR(Z, ref.getZ(), 1e-6);
+  }
+}
+
+// closestApproachJacobian == central differences of closestApproach, for
+// B = 0, charge 0, uniform Bz / By / oblique (closed form) and a By(z) map
+// and a function (Runge-Kutta), forward and backward along the track.
+KF_TEST(closest_approach_jacobian) {
+  TH1D h("hJacByZ", "", 120, -1000., 3000.);
+  for (int i = 1; i <= 120; ++i)
+    h.SetBinContent(i, 0.8 * std::exp(-0.5 * std::pow(
+                                 (h.GetBinCenter(i) - 600.) / 400., 2)));
+  const KinFitFieldByZ byz(h);
+  const KinFitFieldUniform zero, bz = KinFitFieldUniform::Bz(1.),
+                                 by = KinFitFieldUniform::By(-0.7),
+                                 oblique(0.3, 0.4, 0.8);
+  const KinFitFieldFunction fn([](double x, double, double z) {
+    return TVector3(0.05, 0.5 + 1e-4 * x + 1e-4 * z, 0.3);
+  });
+  struct Case {
+    const char *name;
+    const KinFitField *f;
+    double q;
+  } cases[] = {{"B=0", &zero, 1},    {"q=0", &bz, 0},
+               {"Bz", &bz, 1},       {"By", &by, -1},
+               {"oblique", &oblique, 1}, {"By(z)", &byz, 1},
+               {"function", &fn, -1}};
+  TRandom3 rnd(77);
+  for (const Case &c : cases) {
+    double worst = 0;
+    for (int ev = 0; ev < 20; ++ev) {
+      const double par[5] = {1. / rnd.Uniform(200, 1500), rnd.Uniform(0.2, 1.4),
+                             rnd.Uniform(-3, 3), rnd.Uniform(-5, 5),
+                             rnd.Uniform(-20, 20)};
+      auto make = [&](const double *p) {
+        return KinFitTrajectory::fromTrackParameters(p[0], p[1], p[2], p[3],
+                                                     p[4], c.q, c.f);
+      };
+      // a point near the track, 300 mm before or after the reference
+      KinFitTrajectory::Vec pt;
+      {
+        TVector3 pos, dir;
+        make(par).propagate(ev % 2 ? 300. : -300., pos, dir);
+        pt = {pos.X() + rnd.Gaus(0, 2), pos.Y() + rnd.Gaus(0, 2),
+              pos.Z() + rnd.Gaus(0, 2)};
+      }
+      KinFitTrajectory::Approach a;
+      make(par).closestApproachJacobian(pt, a);
+      // steps large enough that rounding noise of tiny entries stays small
+      const double steps[8] = {1e-5 * par[0], 1e-5, 1e-5, 1e-3,
+                               1e-3,          1e-3, 1e-3, 1e-3};
+      for (int j = 0; j < 8; ++j) {
+        double pp[5], pm[5];
+        std::copy(par, par + 5, pp);
+        std::copy(par, par + 5, pm);
+        KinFitTrajectory::Vec xp = pt, xm = pt, p1, d1, p2, d2;
+        if (j < 5) {
+          pp[j] += steps[j];
+          pm[j] -= steps[j];
+        } else {
+          xp[j - 5] += steps[j];
+          xm[j - 5] -= steps[j];
+        }
+        make(pp).closestApproach(xp, p1, d1, a.s);
+        make(pm).closestApproach(xm, p2, d2, a.s);
+        // scale: |dPos/dx| ~ 1 .. 1e5 (1/p), |dDir/dx| ~ 1e-3 .. 1e2
+        double sp = 0, sd = 0;
+        for (int i = 0; i < 3; ++i) {
+          sp = std::max(sp, std::abs(a.dPos[i][j]));
+          sd = std::max(sd, std::abs(a.dDir[i][j]));
+        }
+        for (int i = 0; i < 3; ++i) {
+          const double np = (p1[i] - p2[i]) / (2 * steps[j]);
+          const double nd = (d1[i] - d2[i]) / (2 * steps[j]);
+          worst = std::max(worst, std::abs(np - a.dPos[i][j]) / (sp + 1e-6));
+          worst = std::max(worst, std::abs(nd - a.dDir[i][j]) / (sd + 1e-9));
+        }
+      }
+    }
+    kftest::info("%-9s worst relative deviation %.2g", c.name, worst);
+    KF_CHECK(worst < 1e-5);
+  }
+}
+
+namespace {
+/** State of trajectory t on the plane z = zPlane (Newton on z(s)). */
+KinFitTrackStateZ stateAtZ(const KinFitTrajectory &t, double zPlane,
+                           const TMatrixD &cov) {
+  double s = 0;
+  TVector3 pos, dir;
+  for (int i = 0; i < 50; ++i) {
+    t.propagate(s, pos, dir);
+    const double step = (pos.Z() - zPlane) / dir.Z();
+    s -= step;
+    if (std::abs(step) < 1e-12)
+      break;
+  }
+  t.propagate(s, pos, dir);
+  return KinFitTrackStateZ(pos.X(), pos.Y(), pos.Z(), dir.X() / dir.Z(),
+                           dir.Y() / dir.Z(), t.getCharge() / t.getMomentum(),
+                           cov);
+}
+} // namespace
+
+// A state taken 700 mm downstream converts back to the track parameters at
+// the PCA near the vertex (uniform By and a non-uniform field; small-angle
+// tracks in By can pass the z axis twice: setReferenceZ) and to the
+// momentum direction at the vertex; its covariance matches the spread of converted
+// smeared states.
+KF_TEST(track_state_z_conversion) {
+  const auto by = KinFitFieldUniform::By(-0.4);
+  const KinFitFieldFunction fn([](double x, double, double z) {
+    return TVector3(0.01, -0.4 * std::exp(-0.5 * std::pow(z / 800., 2)) *
+                              (1. + 1e-4 * x),
+                    0.02);
+  });
+  TMatrixD cov(5, 5);
+  const double sig[5] = {0.05, 0.05, 2e-4, 2e-4, 0.01 / 1500.};
+  for (int i = 0; i < 5; ++i)
+    cov(i, i) = sig[i] * sig[i];
+  TRandom3 rnd(91);
+  for (const KinFitField *f : {(const KinFitField *)&by, (const KinFitField *)&fn}) {
+    double worst = 0, worstAt = 0;
+    for (int ev = 0; ev < 20; ++ev) {
+      const TVector3 v(rnd.Gaus(0, 1), rnd.Gaus(0, 1), -440. + rnd.Gaus(0, 20));
+      TVector3 p;
+      p.SetMagThetaPhi(rnd.Uniform(300, 3000), rnd.Uniform(0.05, 0.4),
+                       rnd.Uniform(-3, 3));
+      const int q = ev % 2 ? 1 : -1;
+      const KinFitTrajectory truth(v, p, q, f);
+      double ref[5];
+      KF_CHECK(truth.trackParameters(ref[0], ref[1], ref[2], ref[3], ref[4]));
+      KinFitTrackStateZ st = stateAtZ(truth, 300., cov);
+      st.setReferenceZ(v.Z()); // PCA near the production vertex
+      KinFitParticle k;
+      KF_CHECK(st.toParticle(k, 139.57, f));
+      KF_CHECK_NEAR(k.getCharge(), q, 0);
+      const double got[5] = {1. / k.getMomentum(), k.getThetaRad(),
+                             k.getPhiRad(), k.getR(), k.getZ()};
+      const double scale[5] = {1. / 300., 1., 1., 10., 10.};
+      for (int i = 0; i < 5; ++i) {
+        worst = std::max(worst, std::abs(got[i] - ref[i]) / scale[i]);
+      }
+      KinFitParticle a;
+      KF_CHECK(st.toParticleAt(a, 139.57, f, v));
+      worstAt = std::max(worstAt, (a.Vect() - p).Mag() / p.Mag());
+      // the tangent line at the vertex passes through it
+      const double sp = std::sin(a.getPhiRad()), cp = std::cos(a.getPhiRad());
+      worstAt = std::max(worstAt, std::abs(a.getR() - (-v.X() * sp + v.Y() * cp)) / 10.);
+    }
+    kftest::info("worst relative deviation at the PCA %.2g, at the vertex %.2g",
+                 worst, worstAt);
+    KF_CHECK(worst < 1e-6);
+    KF_CHECK(worstAt < 1e-6);
+  }
+
+  // covariance: converted smeared states vs the propagated covariance
+  const TVector3 v(0.5, -0.3, -440.);
+  TVector3 p;
+  p.SetMagThetaPhi(1500., 0.2, 0.7);
+  const KinFitTrajectory truth(v, p, 1, &by);
+  const KinFitTrackStateZ st = stateAtZ(truth, 300., cov);
+  KinFitParticle k0;
+  KF_CHECK(st.toParticle(k0, 938.272, &by));
+  const TVector3 pos = st.getPosition();
+  const TVector3 mom = st.getMomentum();
+  const double s0[5] = {pos.X(), pos.Y(), mom.X() / mom.Z(), mom.Y() / mom.Z(),
+                        1. / 1500.};
+  const int n = 3000;
+  double sum[5] = {}, sum2[5] = {};
+  for (int i = 0; i < n; ++i) {
+    double s[5];
+    for (int j = 0; j < 5; ++j)
+      s[j] = s0[j] + rnd.Gaus(0, sig[j]);
+    KinFitTrackStateZ sm(s[0], s[1], pos.Z(), s[2], s[3], s[4], cov);
+    KinFitParticle k;
+    if (!sm.toParticle(k, 938.272, &by))
+      continue;
+    const double d[5] = {1. / k.getMomentum() - 1. / k0.getMomentum(),
+                         k.getThetaRad() - k0.getThetaRad(),
+                         k.getPhiRad() - k0.getPhiRad(), k.getR() - k0.getR(),
+                         k.getZ() - k0.getZ()};
+    for (int j = 0; j < 5; ++j) {
+      sum[j] += d[j];
+      sum2[j] += d[j] * d[j];
+    }
+  }
+  const TMatrixD &c = k0.getCovariance();
+  for (int j = 0; j < 5; ++j) {
+    const double var = sum2[j] / n - std::pow(sum[j] / n, 2);
+    kftest::info("par %d: sample sigma / propagated sigma = %.3f", j,
+                 std::sqrt(var / c(j, j)));
+    KF_CHECK_NEAR(std::sqrt(var / c(j, j)), 1., 0.06);
   }
 }
 

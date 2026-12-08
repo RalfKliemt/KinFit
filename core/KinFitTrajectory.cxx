@@ -64,12 +64,20 @@ KinFitTrajectory KinFitTrajectory::fromTrackParameters(
   t.fP = 1. / invP;
   t.fCharge = charge;
   t.fField = field;
+  t.fParams[0] = invP;
+  t.fParams[1] = theta;
+  t.fParams[2] = phi;
+  t.fParams[3] = R;
+  t.fParams[4] = Z;
+  t.fHasParams = true;
   t.init();
   return t;
 }
 
 KinFitTrajectory::Vec KinFitTrajectory::field(const Vec &r) const {
-  return fromT(fField->getField(r[0], r[1], r[2]));
+  Vec b;
+  fField->getField(r.data(), b.data());
+  return b;
 }
 
 void KinFitTrajectory::init() {
@@ -117,38 +125,207 @@ void KinFitTrajectory::propagateRaw(double s, Vec &pos, Vec &dir,
     return;
   }
 
-  // Runge-Kutta. Step size: at most fMaxStep and 1/20 of the radius at the
-  // start; the number of steps depends only on |s| (smooth in the track
-  // parameters).
+  propagateRK(s, rungeKuttaSteps(s), pos, dir, dDirDs);
+}
+
+int KinFitTrajectory::rungeKuttaSteps(double s) const {
+  // Step size: at most fMaxStep and 1/20 of the radius at the start; the
+  // number of steps depends only on |s| (smooth in the track parameters).
   double h = fMaxStep;
   const Vec B0 = field(fPos);
   const double curv = std::abs(fScale) * std::sqrt(dot(B0, B0));
   if (curv > 0)
     h = std::min(h, 0.05 / curv);
-  const int n = std::max(1, int(std::ceil(std::abs(s) / h)));
-  const double ds = s / n;
-  auto accel = [&](const Vec &r, const Vec &t) {
-    return mul(fScale, cross(t, field(r)));
+  return std::max(1, int(std::ceil(std::abs(s) / h)));
+}
+
+void KinFitTrajectory::rungeKuttaStep(Vec &r, Vec &t, double ds) const {
+  auto accel = [&](const Vec &rr, const Vec &tt) {
+    return mul(fScale, cross(tt, field(rr)));
   };
-  Vec r = fPos, t = fDir;
-  for (int i = 0; i < n; ++i) {
-    const Vec k1r = t, k1t = accel(r, t);
-    const Vec r2 = add(r, mul(0.5 * ds, k1r)), t2 = add(t, mul(0.5 * ds, k1t));
-    const Vec k2r = t2, k2t = accel(r2, t2);
-    const Vec r3 = add(r, mul(0.5 * ds, k2r)), t3 = add(t, mul(0.5 * ds, k2t));
-    const Vec k3r = t3, k3t = accel(r3, t3);
-    const Vec r4 = add(r, mul(ds, k3r)), t4 = add(t, mul(ds, k3t));
-    const Vec k4r = t4, k4t = accel(r4, t4);
-    for (int j = 0; j < 3; ++j) {
-      r[j] += ds / 6. * (k1r[j] + 2. * k2r[j] + 2. * k3r[j] + k4r[j]);
-      t[j] += ds / 6. * (k1t[j] + 2. * k2t[j] + 2. * k3t[j] + k4t[j]);
-    }
-    t = unit(t);
+  const Vec k1r = t, k1t = accel(r, t);
+  const Vec r2 = add(r, mul(0.5 * ds, k1r)), t2 = add(t, mul(0.5 * ds, k1t));
+  const Vec k2r = t2, k2t = accel(r2, t2);
+  const Vec r3 = add(r, mul(0.5 * ds, k2r)), t3 = add(t, mul(0.5 * ds, k2t));
+  const Vec k3r = t3, k3t = accel(r3, t3);
+  const Vec r4 = add(r, mul(ds, k3r)), t4 = add(t, mul(ds, k3t));
+  const Vec k4r = t4, k4t = accel(r4, t4);
+  for (int j = 0; j < 3; ++j) {
+    r[j] += ds / 6. * (k1r[j] + 2. * k2r[j] + 2. * k3r[j] + k4r[j]);
+    t[j] += ds / 6. * (k1t[j] + 2. * k2t[j] + 2. * k3t[j] + k4t[j]);
   }
+  t = unit(t);
+}
+
+void KinFitTrajectory::propagateRK(double s, int n, Vec &pos, Vec &dir,
+                                   Vec *dDirDs) const {
+  const double ds = s / n;
+  Vec r = fPos, t = fDir;
+  for (int i = 0; i < n; ++i)
+    rungeKuttaStep(r, t, ds);
   pos = r;
   dir = t;
   if (dDirDs)
-    *dDirDs = accel(r, t);
+    *dDirDs = mul(fScale, cross(t, field(r)));
+}
+
+void KinFitTrajectory::transportJacobian(double s, Vec &pos, Vec &dir,
+                                         Vec &dPosDs, Vec &dDirDs,
+                                         double dPos[3][5],
+                                         double dDir[3][5]) const {
+  if (!fUniform) {
+    // Central differences at fixed step count (smooth in s and the
+    // parameters). Steps: 1/p relative, angles [rad], lengths [mm]. The
+    // s-derivatives are those of the discretised trajectory too: with a
+    // field map RK4 is not exact, and t x B at the end differs from them by
+    // up to ~1e-4 relative.
+    const int n = rungeKuttaSteps(s);
+    propagateRK(s, n, pos, dir, nullptr);
+    {
+      const double h = 1e-3;
+      Vec rp, dp, rm, dm;
+      propagateRK(s + h, n, rp, dp, nullptr);
+      propagateRK(s - h, n, rm, dm, nullptr);
+      for (int i = 0; i < 3; ++i) {
+        dPosDs[i] = (rp[i] - rm[i]) / (2 * h);
+        dDirDs[i] = (dp[i] - dm[i]) / (2 * h);
+      }
+    }
+    for (int j = 0; j < 5; ++j) {
+      const double h = j == 0 ? 1e-6 * std::abs(fParams[0])
+                       : j <= 2 ? 1e-6
+                                : 1e-4;
+      double pp[5], pm[5];
+      std::copy(fParams, fParams + 5, pp);
+      std::copy(fParams, fParams + 5, pm);
+      pp[j] += h;
+      pm[j] -= h;
+      KinFitTrajectory tp = fromTrackParameters(pp[0], pp[1], pp[2], pp[3],
+                                                pp[4], fCharge, fField);
+      KinFitTrajectory tm = fromTrackParameters(pm[0], pm[1], pm[2], pm[3],
+                                                pm[4], fCharge, fField);
+      tp.fMaxStep = tm.fMaxStep = fMaxStep;
+      Vec rp, dp, rm, dm;
+      tp.propagateRK(s, n, rp, dp, nullptr);
+      tm.propagateRK(s, n, rm, dm, nullptr);
+      for (int i = 0; i < 3; ++i) {
+        dPos[i][j] = (rp[i] - rm[i]) / (2 * h);
+        dDir[i][j] = (dp[i] - dm[i]) / (2 * h);
+      }
+    }
+    return;
+  }
+
+  propagateRaw(s, pos, dir, &dDirDs);
+  dPosDs = dir;
+  // Reference state r0 = (-R sin(phi), R cos(phi), Z),
+  // t0 = (sin(theta) cos(phi), sin(theta) sin(phi), cos(theta)), and its
+  // derivatives.
+  const double th = fParams[1], ph = fParams[2], R = fParams[3];
+  const double st = std::sin(th), ct = std::cos(th);
+  const double sp = std::sin(ph), cp = std::cos(ph);
+  const Vec dtTheta = {ct * cp, ct * sp, -st};
+  const Vec dtPhi = {-st * sp, st * cp, 0.};
+  const Vec drPhi = {-R * cp, -R * sp, 0.};
+  const Vec drR = {-sp, cp, 0.};
+
+  // pos(s) - r0 and dir(s) are linear in t0:
+  //   helix:    Lpos(t) = (t.b) s b + sin(ws)/w t_perp + (1-cos(ws))/w t_perp x b
+  //             Ldir(t) = (t.b) b + cos(ws) t_perp + sin(ws) t_perp x b
+  //   straight: Lpos(t) = s t, Ldir(t) = t
+  const double ws = fOmega * s;
+  const double c = std::cos(ws), sn = std::sin(ws);
+  double sinOverW = s, oneMinusCosOverW = 0.;
+  if (fOmega != 0) {
+    sinOverW = (std::abs(ws) < 1e-8) ? s : sn / fOmega;
+    const double sh = std::sin(0.5 * ws);
+    oneMinusCosOverW = 2. * sh * sh / fOmega;
+  }
+  auto linear = [&](const Vec &t, Vec &lp, Vec &ld) {
+    if (fOmega == 0) {
+      lp = mul(s, t);
+      ld = t;
+      return;
+    }
+    const double tp = dot(t, fAxis);
+    const Vec perp = sub(t, mul(tp, fAxis));
+    const Vec crs = cross(perp, fAxis);
+    for (int i = 0; i < 3; ++i) {
+      lp[i] = tp * s * fAxis[i] + sinOverW * perp[i] + oneMinusCosOverW * crs[i];
+      ld[i] = tp * fAxis[i] + c * perp[i] + sn * crs[i];
+    }
+  };
+
+  Vec lp, ld;
+  // 1/p: only the curvature w = kappa q |B| / p depends on it
+  if (fOmega != 0) {
+    const double dwdInvP = fOmega * fP; // kappa q |B|
+    // d/dw of sin(ws)/w and (1 - cos(ws))/w; series for small ws
+    double dS, dC;
+    if (std::abs(ws) < 1e-3) {
+      const double x2 = ws * ws;
+      dS = s * s * ws * (-1. / 3. + x2 / 30.);
+      dC = s * s * (0.5 - x2 / 8.);
+    } else {
+      const double sh = std::sin(0.5 * ws);
+      dS = s * s * (ws * c - sn) / (ws * ws);
+      dC = s * s * (ws * sn - 2. * sh * sh) / (ws * ws);
+    }
+    for (int i = 0; i < 3; ++i) {
+      dPos[i][0] = dwdInvP * (dS * fTPerp[i] + dC * fTCross[i]);
+      dDir[i][0] = dwdInvP * s * (-sn * fTPerp[i] + c * fTCross[i]);
+    }
+  } else {
+    for (int i = 0; i < 3; ++i)
+      dPos[i][0] = dDir[i][0] = 0.;
+  }
+  linear(dtTheta, lp, ld);
+  for (int i = 0; i < 3; ++i) {
+    dPos[i][1] = lp[i];
+    dDir[i][1] = ld[i];
+  }
+  linear(dtPhi, lp, ld);
+  for (int i = 0; i < 3; ++i) {
+    dPos[i][2] = drPhi[i] + lp[i];
+    dDir[i][2] = ld[i];
+  }
+  for (int i = 0; i < 3; ++i) {
+    dPos[i][3] = drR[i];
+    dPos[i][4] = i == 2 ? 1. : 0.;
+    dDir[i][3] = dDir[i][4] = 0.;
+  }
+}
+
+void KinFitTrajectory::closestApproachJacobian(const Vec &point, Approach &a,
+                                               double sStart) const {
+  Vec pos, dir, tangent, kappa;
+  a.s = closestApproach(point, pos, dir, sStart);
+  double Jp[3][5], Jd[3][5];
+  transportJacobian(a.s, a.pos, a.dir, tangent, kappa, Jp, Jd);
+  // g(s, x) = (pos(s) - point) . dir(s) = 0 at the closest approach:
+  //   dg/ds = dPos/ds . dir + d . dDir/ds,   ds/dx = -(dg/dx) / (dg/ds)
+  const Vec d = sub(a.pos, point);
+  double gs = dot(tangent, a.dir) + dot(d, kappa);
+  if (!(gs > 1e-12))
+    gs = 1.; // not a minimum (should not happen at a converged search)
+  for (int j = 0; j < 5; ++j) {
+    double gj = 0;
+    for (int i = 0; i < 3; ++i)
+      gj += Jp[i][j] * a.dir[i] + d[i] * Jd[i][j];
+    const double ds = -gj / gs;
+    for (int i = 0; i < 3; ++i) {
+      a.dPos[i][j] = Jp[i][j] + tangent[i] * ds;
+      a.dDir[i][j] = Jd[i][j] + kappa[i] * ds;
+    }
+  }
+  // dg/dpoint = -dir
+  for (int j = 0; j < 3; ++j) {
+    const double ds = a.dir[j] / gs;
+    for (int i = 0; i < 3; ++i) {
+      a.dPos[i][5 + j] = tangent[i] * ds;
+      a.dDir[i][5 + j] = kappa[i] * ds;
+    }
+  }
 }
 
 void KinFitTrajectory::propagate(double s, TVector3 &pos, TVector3 &dir,
@@ -203,14 +380,37 @@ double KinFitTrajectory::closestApproach(const Vec &point, Vec &pos, Vec &dir,
     const double h = std::max(0.1 * rho, 1.);
     const int n = std::min(int(range / h) + 1, 4000);
     double best = 1e300;
-    for (int i = -n; i <= n; ++i) {
-      const double si = i * (range / n);
-      propagateRaw(si, pos, dir, nullptr);
-      const Vec diff = sub(pos, point);
-      const double d2 = dot(diff, diff);
-      if (d2 < best) {
-        best = d2;
-        s = si;
+    const double hs = range / n;
+    if (fUniform) {
+      for (int i = -n; i <= n; ++i) {
+        const double si = i * hs;
+        propagateRaw(si, pos, dir, nullptr);
+        const Vec diff = sub(pos, point);
+        const double d2 = dot(diff, diff);
+        if (d2 < best) {
+          best = d2;
+          s = si;
+        }
+      }
+    } else {
+      // Runge-Kutta: march from the reference state in both directions
+      // (propagating each scan point from the start costs O(n^2) steps)
+      for (const double sign : {1., -1.}) {
+        Vec r = fPos, t = fDir;
+        for (int i = sign > 0 ? 0 : 1; i <= n; ++i) {
+          if (i > 0) {
+            // sub-steps of at most the Runge-Kutta step size
+            const int m = std::max(1, rungeKuttaSteps(hs));
+            for (int k = 0; k < m; ++k)
+              rungeKuttaStep(r, t, sign * hs / m);
+          }
+          const Vec diff = sub(r, point);
+          const double d2 = dot(diff, diff);
+          if (d2 < best) {
+            best = d2;
+            s = sign * i * hs;
+          }
+        }
       }
     }
   }

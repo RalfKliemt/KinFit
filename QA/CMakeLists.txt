@@ -33,13 +33,15 @@ kinfit_add_test(test_particle
 
 kinfit_add_test(test_field
   LABELS core field
-  CASES uniform by_of_z_histogram by_of_xz_histogram function)
+  CASES uniform by_of_z_histogram by_of_xz_histogram function
+        grid_interpolation grid_mirror_symmetries)
 
 kinfit_add_test(test_trajectory
   LABELS core field
   CASES radius_and_turning_direction straight_lines helix_equals_runge_kutta
         closest_approach track_parameter_round_trip
-        track_parameters_match_toy_helix)
+        track_parameters_match_toy_helix closest_approach_jacobian
+        track_state_z_conversion)
 
 kinfit_add_test(test_vertexfinder
   LABELS core vertex
@@ -48,7 +50,7 @@ kinfit_add_test(test_vertexfinder
         field_finder_exact_vertex field_finder_estimate_without_convergence
         helix_exact_vertex helix_low_pt_loopers helix_negative_field
         helix_zero_field_equals_lines helix_neutral_tracks_are_lines
-        helix_refit_after_setters helix_parallel_tracks_fail_cleanly)
+        helix_wrong_field_sign helix_parallel_tracks_fail_cleanly)
 
 kinfit_add_test(test_kinfitter
   LABELS core fitter
@@ -93,7 +95,8 @@ kinfit_add_test(test_analyzer
   CASES builder_selects_true_combination builder_no_double_use
         builder_unknown_task_no_abort
         analyzer_mass_fit_output analyzer_event_limit
-        analyzer_processes_first_event)
+        analyzer_processes_first_event builder_4C_plus_vertex_in_field
+        analyzer_vertex_in_field)
 
 # The self-contained examples double as smoke tests.
 if(KINFIT_BUILD_EXAMPLES)
