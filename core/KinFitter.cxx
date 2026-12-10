@@ -100,8 +100,14 @@ bool invertSPD(TMatrixD &m, double minCorrDet = 1e-12) {
  * the covariance rows of theta and R change sign accordingly. Indices refer
  * to the (1/p, theta, phi, R, Z) ordering of cov. */
 void normaliseAngles(double &theta, double &phi, double &R, TMatrixD &cov) {
-  if (theta < 0 || theta > TMath::Pi()) {
-    theta = theta < 0 ? -theta : TMath::TwoPi() - theta;
+  // std::remainder instead of loops (TVector2::Phi_mpi_pi subtracts 2 pi
+  // until in range: practically endless for the huge angles of a diverged
+  // fit). Non-finite values are left alone.
+  if (!std::isfinite(theta) || !std::isfinite(phi))
+    return;
+  theta = std::remainder(theta, TMath::TwoPi()); // (-pi, pi]
+  if (theta < 0) {
+    theta = -theta;
     phi += TMath::Pi();
     R = -R;
     const double sign[5] = {1, -1, 1, -1, 1};
@@ -109,7 +115,7 @@ void normaliseAngles(double &theta, double &phi, double &R, TMatrixD &cov) {
       for (int j = 0; j < 5; ++j)
         cov(i, j) *= sign[i] * sign[j];
   }
-  phi = TVector2::Phi_mpi_pi(phi);
+  phi = std::remainder(phi, TMath::TwoPi());
 }
 } // namespace
 
