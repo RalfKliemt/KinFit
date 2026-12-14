@@ -71,6 +71,13 @@ private:
   int fNdf = 0;                          // Number of degrees of freedom
   std::vector<double> fM;                // Vector of particle masses
   TLorentzVector fInit;                  // 4-vector used for constraint
+  // Uncertainty of the initial system (4C, MissingParticle): its four
+  // components (px, py, pz, E) are then fitted as well, see
+  // setInitialStateCovariance().
+  bool fHasInitCov = false;    //!
+  TMatrixD fInitCov{4, 4};     //! measured covariance of fInit
+  TLorentzVector fInitFit;     //! fitted initial system
+  TMatrixD fInitFitCov{4, 4};  //! its covariance
   double fMass = 99999.9;                // Mass used for constraint
   double fMassMissingParticle = 99999.9; // Mass used for constraint
 
@@ -210,6 +217,19 @@ public:
   void
   add4Constraint(TLorentzVector lv); // 4-momentum constraint of final state
                                      // particles to the initial system, lv
+  /** @brief 4C with an uncertain initial system: lv measured with the 4x4
+   * covariance cov of (px, py, pz, E) (MeV^2), e.g. from beam divergence
+   * and momentum spread. Same as add4Constraint(lv) followed by
+   * setInitialStateCovariance(cov). */
+  void add4Constraint(TLorentzVector lv, const TMatrixD &cov);
+  /** @brief Covariance (4x4, px py pz E) of the initial system of the 4C or
+   * MissingParticle constraint. The initial system then counts as measured:
+   * its four components are fitted together with the tracks (the fitted
+   * daughters add up to getFittedInitialState(), not to the nominal one),
+   * the chi2 includes its deviation, and the fitted track covariances and
+   * pulls account for it. A zero matrix gives the exact constraint. Not used
+   * by the MissingMass and 3C constraints. */
+  void setInitialStateCovariance(const TMatrixD &cov);
   /** @brief Common vertex of all charged tracks (equivalent to
    * addCommonVertexConstraint(); used to be the first two tracks only). */
   void addVertexConstraint();
@@ -364,6 +384,13 @@ public:
    * correlations between tracks. Ordering as in getPull(); for 3C followed
    * by (theta, phi, R, Z) of the mother. */
   const TMatrixD &getFittedCovariance() const { return fVFit; }
+
+  /** @brief Fitted initial system (= the nominal one unless
+   * setInitialStateCovariance() was used) and its 4x4 covariance. */
+  const TLorentzVector &getFittedInitialState() const { return fInitFit; }
+  const TMatrixD &getFittedInitialStateCovariance() const {
+    return fInitFitCov;
+  }
 
   /** @brief Common-vertex fit: fitted vertex [mm]. */
   const TVector3 &getVertex() const { return fVertex; }
