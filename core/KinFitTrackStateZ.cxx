@@ -18,7 +18,6 @@
 #include "KinFitTrajectory.h"
 
 #include <TLorentzVector.h>
-#include <TVector2.h>
 
 #include <cmath>
 
@@ -110,7 +109,7 @@ bool KinFitTrackStateZ::convert(KinFitParticle &out, double mass,
     for (int i = 0; i < 5; ++i) {
       double d = kp[i] - km[i];
       if (i == 2)
-        d = TVector2::Phi_mpi_pi(d);
+        d = std::remainder(d, 2. * M_PI);
       J(i, j) = d / (2 * h);
     }
   }
