@@ -146,6 +146,15 @@ bool KinFitTrackStateZ::transportTo(double z, double mass,
   for (int i = 0; i < 5; ++i)
     for (int j = 0; j < 5; ++j)
       C[5 * i + j] = fCov(i, j);
+  // the track fit's scattering for its own mass -> the mass hypothesis
+  if (fMaterial && s[4] != 0) {
+    const double rk =
+        std::sqrt(fMaterial->trackFitMassFactor(1. / std::abs(s[4]), mass));
+    const double f[5] = {1., 1., rk, rk, rk};
+    for (int i = 0; i < 5; ++i)
+      for (int j = 0; j < 5; ++j)
+        C[5 * i + j] *= f[i] * f[j];
+  }
   // layers strictly beyond the state's plane, up to and including z
   std::vector<int> layers;
   if (fMaterial) {
@@ -225,7 +234,8 @@ bool KinFitTrackStateZ::transportTo(double z, double mass,
 bool KinFitTrackStateZ::convert(KinFitParticle &out, double mass,
                                 const KinFitField *field,
                                 const TVector3 *point) const {
-  if (fMaterial && fMaterial->getNLayers() > 0) {
+  if (fMaterial &&
+      (fMaterial->getNLayers() > 0 || fMaterial->getTrackFitMass() > 0)) {
     // material up to the vertex estimate, then the plain conversion from
     // the last layer crossed
     double zEnd = fMatZEnd;
@@ -238,9 +248,12 @@ bool KinFitTrackStateZ::convert(KinFitParticle &out, double mass,
       zEnd = k[4];
     }
     const std::vector<int> layers = fMaterial->layersBetween(fZ, zEnd);
-    if (!layers.empty()) {
+    if (!layers.empty() || fMaterial->getTrackFitMass() > 0) {
+      // to the last layer crossed (or stay on the plane: covariance
+      // rescaled to the mass hypothesis only)
       KinFitTrackStateZ st;
-      if (!transportTo(fMaterial->getLayer(layers.back()).z, mass, field, st))
+      const double z = layers.empty() ? fZ : fMaterial->getLayer(layers.back()).z;
+      if (!transportTo(z, mass, field, st))
         return false;
       return st.convert(out, mass, field, point);
     }

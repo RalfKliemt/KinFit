@@ -30,6 +30,13 @@
  *    parametrisation incl. density effect) for a silicon-equivalent
  *    absorber of the same radiation thickness, as the CA track fit does.
  *    No straggling, no bremsstrahlung (electrons: non-Gaussian tails).
+ *  - setTrackFitMass(): the mass the track fit that produced the states
+ *    assumed for its own scattering (CBM CA: one mass for all tracks, the
+ *    muon). KinFitTrackStateZ then rescales the (tx, ty, q/p) block of a
+ *    state's covariance to the mass hypothesis of the conversion,
+ *    k = (p^2 + m^2) / (p^2 + m_fit^2) (cross terms with x, y by sqrt k):
+ *    the scattering variances scale with 1 / (p beta)^2 and dominate these
+ *    parameters at low p. An approximation of a refit with the right mass.
  *
  * Units: mm, MeV, MeV/c (as KinFitTrackStateZ).
  */
@@ -83,6 +90,14 @@ public:
    * silicon (the CA parametrisation). */
   static double betheBlochSi(double bg2);
 
+  /** @brief Mass [MeV] the track fit assumed for multiple scattering
+   * (<= 0: no rescaling, the default). */
+  void setTrackFitMass(double m) { fTrackFitMass = m; }
+  double getTrackFitMass() const { return fTrackFitMass; }
+  /** @brief Covariance factor k for the (tx, ty, q/p) block of a state with
+   * momentum p and mass hypothesis m (1 without a track-fit mass). */
+  double trackFitMassFactor(double p, double mass) const;
+
   /** @brief Silicon-equivalent areal density per radiation length
    * [g/cm^2] used for the energy loss (2.33 g/cm^3 * 9.37 cm). */
   void setDensityPerX0(double gcm2) { fDensityPerX0 = gcm2; }
@@ -91,4 +106,5 @@ public:
 private:
   std::vector<Layer> fLayers; // ordered in z
   double fDensityPerX0 = 2.33 * 9.34961;
+  double fTrackFitMass = 0.;
 };

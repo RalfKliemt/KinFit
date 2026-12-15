@@ -124,3 +124,9 @@ double KinFitMaterial::energyLoss(int i, const double s[5], double mass,
   return absCharge * absCharge * betheBlochSi(bg2) * radThick(i, s[0], s[1]) *
          t * fDensityPerX0;
 }
+
+double KinFitMaterial::trackFitMassFactor(double p, double mass) const {
+  if (!(fTrackFitMass > 0) || !(mass > 0) || !(p > 0))
+    return 1.;
+  return (p * p + mass * mass) / (p * p + fTrackFitMass * fTrackFitMass);
+}

@@ -157,7 +157,10 @@ TVector3 v = fitter.getVertex();                // + getVertexCovariance()
   scattering covariance of the slopes is added and q/p corrected for the
   mean (Bethe-Bloch) energy loss of the `mass` passed to `toParticle`. A
   layer on the state's own plane is not added (a Kalman-filter state at
-  its first hit contains it). Order of use: one vertex estimate, the
+  its first hit contains it). With `mat.setTrackFitMass(m_fit)` (the mass
+  the track fit assumed for its scattering, CBM CA: the muon) the
+  (tx, ty, q/p) covariance is first rescaled to the mass hypothesis by
+  k = (p² + m²)/(p² + m_fit²). Order of use: one vertex estimate, the
   conversion with the material up to it, then the fit.
 - **Momenta in a field:** kinematic and mass constraints use the momentum of
   each charged track at its point of closest approach to the fitted vertex

@@ -43,7 +43,9 @@
  * covariance of the slopes is added and q/p corrected for the mean energy
  * loss for the given mass hypothesis. Layers on the state's own plane are
  * not added (a Kalman-filter state at its first hit already contains that
- * station's material). Then the conversion above follows from the last
+ * station's material). If the material has a track-fit mass
+ * (KinFitMaterial::setTrackFitMass), the (tx, ty, q/p) covariance is first
+ * rescaled from that mass to the mass hypothesis. Then the conversion above follows from the last
  * layer. Intended order of an analysis: one vertex estimate per track
  * group, conversion with the material up to it, then the full fit.
  *
@@ -100,7 +102,8 @@ public:
 
   /** @brief State and covariance transported to the plane z through the
    * material layers beyond the state's plane up to and including z (as
-   * used by toParticle with material). Returns false if the
+   * used by toParticle with material), covariance first rescaled to the
+   * mass hypothesis if the material has a track-fit mass. Returns false if the
    * plane is not reached. */
   bool transportTo(double z, double mass, const KinFitField *field,
                    KinFitTrackStateZ &out) const;

@@ -488,6 +488,27 @@ KF_TEST(track_state_z_material) {
   // without the material: angles far too wide, 1/p biased
   KF_CHECK(std::sqrt(sumW2[0][1] / nOk[0]) > 2.);
   KF_CHECK(std::abs(sumW[0][0] / nOk[0]) > 0.5);
+
+  // track-fit mass: (tx, ty, q/p) covariance rescaled from the muon to the
+  // proton, (x, y) unchanged, also without layers in between
+  KinFitMaterial none;
+  none.setTrackFitMass(105.658);
+  const double p0 = 600.;
+  const double k = (p0 * p0 + mass * mass) / (p0 * p0 + 105.658 * 105.658);
+  KF_CHECK_NEAR(none.trackFitMassFactor(p0, mass), k, 1e-12);
+  KF_CHECK_NEAR(none.trackFitMassFactor(p0, 0.), 1., 0);
+  TMatrixD c0(5, 5);
+  for (int i = 0; i < 5; ++i)
+    for (int j = 0; j < 5; ++j)
+      c0(i, j) = (i == j ? 1. : 0.3) * sig[i] * sig[j];
+  KinFitTrackStateZ s0(1., 2., 300., 0.1, -0.05, 1. / p0, c0), s1;
+  s0.setMaterial(&none);
+  KF_CHECK(s0.transportTo(300., mass, &by, s1));
+  const TMatrixD &c1 = s1.getCovariance();
+  KF_CHECK_NEAR(c1(0, 0) / c0(0, 0), 1., 1e-9);
+  KF_CHECK_NEAR(c1(2, 2) / c0(2, 2), k, 1e-9);
+  KF_CHECK_NEAR(c1(4, 4) / c0(4, 4), k, 1e-9);
+  KF_CHECK_NEAR(c1(0, 4) / c0(0, 4), std::sqrt(k), 1e-9); // numerical Jacobian
 }
 
 KF_TEST_MAIN()
