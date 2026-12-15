@@ -24,5 +24,7 @@
 #pragma link C++ class KinFitVertexFinderField;
 #pragma link C++ class KinFitFieldGrid;
 #pragma link C++ class KinFitTrackStateZ;
+#pragma link C++ class KinFitMaterial;
+#pragma link C++ struct KinFitMaterial::Layer;
 
 #endif

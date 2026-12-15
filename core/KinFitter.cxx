@@ -235,7 +235,27 @@ void KinFitter::add4Constraint(TLorentzVector lv) {
   }
 
   fInit = lv;
+  fInitFit = lv;
   f4Constraint = true;
+}
+
+void KinFitter::add4Constraint(TLorentzVector lv, const TMatrixD &cov) {
+  add4Constraint(lv);
+  setInitialStateCovariance(cov);
+}
+
+void KinFitter::setInitialStateCovariance(const TMatrixD &cov) {
+  if (cov.GetNrows() != 4 || cov.GetNcols() != 4) {
+    std::cerr << "KinFitter::setInitialStateCovariance(): 4x4 matrix "
+                 "(px, py, pz, E) expected, ignored"
+              << std::endl;
+    return;
+  }
+  fInitCov = cov;
+  fHasInitCov = false;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j)
+      fHasInitCov = fHasInitCov || cov(i, j) != 0.;
 }
 
 void KinFitter::add3Constraint(KinFitParticle mother) {
@@ -281,6 +301,7 @@ void KinFitter::addMissingParticleConstraint(TLorentzVector lv, double mass) {
   }
 
   fInit = lv;
+  fInitFit = lv;
   fMassMissingParticle = mass;
 
   if (fN == 1) {
@@ -576,10 +597,11 @@ TMatrixD KinFitter::f_eval(const TMatrixD &m_iter, const TMatrixD &xi_iter) {
       P.pz -= p * std::cos(th);
       P.E -= std::sqrt(p * p + fM[fN] * fM[fN]);
     } else {
-      P.px -= fInit.Px();
-      P.py -= fInit.Py();
-      P.pz -= fInit.Pz();
-      P.E -= fInit.E();
+      // the fitted initial system (= fInit without its covariance)
+      P.px -= fInitFit.Px();
+      P.py -= fInitFit.Py();
+      P.pz -= fInitFit.Pz();
+      P.E -= fInitFit.E();
       if (fMissingParticleConstraint) {
         const double mx = xi_iter(0, 0), my = xi_iter(1, 0),
                      mz = xi_iter(2, 0);
@@ -909,6 +931,29 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
   TMatrixD xi(xi0), neu_xi(xi0);
   double chi2 = 1e6;
 
+  // Uncertain initial system (setInitialStateCovariance): its components c
+  // are measured (c0 = fInit, covariance C) and fitted. The four-momentum
+  // rows (rows 0-3 here: 4C and MissingParticle never come with the
+  // MissingMass row) depend on c with derivative -1, so in the Lagrange
+  // solution C simply adds to D V0 D^T, the linearised residual gets
+  // -(c0 - c), and the fitted c = c0 + C lambda.
+  const bool useInitCov = fHasInitCov && !f3Constraint &&
+                          !fMissingMassConstraint &&
+                          (f4Constraint || fMissingParticleConstraint);
+  const double c0[4] = {fInit.Px(), fInit.Py(), fInit.Pz(), fInit.E()};
+  double c[4] = {c0[0], c0[1], c0[2], c0[3]};
+  auto setInitFit = [this](const double *v) {
+    fInitFit.SetPxPyPzE(v[0], v[1], v[2], v[3]);
+  };
+  setInitFit(c);
+  fInitFitCov.Zero();
+  auto addInitCov = [&](TMatrixD &m) {
+    if (useInitCov)
+      for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+          m(i, j) += fInitCov(i, j);
+  };
+
   TMatrixD D = Feta_eval(alpha, xi);
   TMatrixD d = f_eval(alpha, xi);
   fNdf = d.GetNrows() - nUnmeasured();
@@ -934,10 +979,15 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
     fIteration = q;
 
     // Linearised constraint r = f(alpha) + D (alpha0 - alpha)
-    const TMatrixD r = d + D * (alpha0 - alpha);
+    //                            (- (c0 - c) with an uncertain initial system)
+    TMatrixD r = d + D * (alpha0 - alpha);
+    if (useInitCov)
+      for (int i = 0; i < 4; ++i)
+        r(i, 0) -= c0[i] - c[i];
     DT.Transpose(D);
     assign(V0DT, V0 * DT);
-    assign(S, D * V0DT); // D V0 D^T
+    assign(S, D * V0DT); // D V0 D^T (+ C of the initial system)
+    addInitCov(S);
     assign(VD, S);
     if (!invertSPD(VD)) {
       if (q == 0)
@@ -962,6 +1012,13 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
     }
 
     const TMatrixD neu_alpha = alpha0 - V0DT * lambda;
+    double neu_c[4] = {c[0], c[1], c[2], c[3]};
+    if (useInitCov)
+      for (int i = 0; i < 4; ++i) {
+        neu_c[i] = c0[i];
+        for (int j = 0; j < 4; ++j)
+          neu_c[i] += fInitCov(i, j) * lambda(j, 0);
+      }
 
     // Vertex outside the allowed region: give up (fit() then tries the
     // other start vertices). Wrong track combinations otherwise wander off
@@ -983,6 +1040,7 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
     // chi2 = da^T V0^-1 da + 2 lambda^T f(alpha_new, xi_new). With
     // da = V0 D^T lambda the first term is lambda^T (D V0 D^T) lambda, so V0
     // never has to be inverted. f(alpha_new) is the next iteration's d.
+    setInitFit(neu_c); // f at the new point uses the new initial system
     const TMatrixD d_new = f_eval(neu_alpha, neu_xi);
     const TMatrixD lambdaT(TMatrixD::kTransposed, lambda);
     const double chi2_new = (lambdaT * S * lambda)(0, 0) +
@@ -1003,6 +1061,12 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
         alphaNorm += da * da / var;
       }
     }
+    if (useInitCov)
+      for (int i = 0; i < 4; ++i)
+        if (fInitCov(i, i) > 0) {
+          const double dc = neu_c[i] - c[i];
+          alphaNorm += dc * dc / fInitCov(i, i);
+        }
     if (hasXi) {
       for (int i = 0; i < xi.GetNrows(); i++) {
         // relative change; vertex coordinates on a scale of at least 1 mm
@@ -1050,11 +1114,16 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
       alpha = neu_alpha;
       if (hasXi)
         xi = neu_xi;
+      for (int i = 0; i < 4; ++i)
+        c[i] = neu_c[i];
     } else {
       alpha += damping * (neu_alpha - alpha);
       if (hasXi)
         xi += damping * (neu_xi - xi);
+      for (int i = 0; i < 4; ++i)
+        c[i] += damping * (neu_c[i] - c[i]);
     }
+    setInitFit(c);
     if (converged) {
       fConverged = true;
       break;
@@ -1083,10 +1152,21 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
   DT.Transpose(D);
   assign(V0DT, V0 * DT);
   assign(VD, D * V0DT);
+  addInitCov(VD);
   if (!invertSPD(VD))
     return kFALSE;
   const TMatrixD DV0(TMatrixD::kTransposed, V0DT); // D V0 (V0 symmetric)
   assign(fVFit, V0 - V0DT * VD * DV0);
+  // initial system: C - C Dc^T VD Dc C with Dc = -1 on rows 0-3, i.e.
+  // CDT = C Dc^T = (-C | 0) (4 x rows)
+  TMatrixD CDT(4, VD.GetNrows());
+  if (useInitCov) {
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j)
+        CDT(i, j) = -fInitCov(i, j);
+    assign(fInitFitCov, fInitCov - CDT * VD * TMatrixD(TMatrixD::kTransposed,
+                                                        CDT));
+  }
   if (hasXi) {
     assign(D_xi, Fxi_eval(alpha, xi));
     DT_xi.ResizeTo(D_xi.GetNcols(), D_xi.GetNrows());
@@ -1097,6 +1177,10 @@ Bool_t KinFitter::fitFrom(const TMatrixD &xi0) {
     const TMatrixD G = V0DT * VD * D_xi; // fyDim x n_xi
     const TMatrixD GT(TMatrixD::kTransposed, G);
     fVFit += G * VxFit * GT;
+    if (useInitCov) {
+      const TMatrixD Gc = CDT * VD * D_xi;
+      fInitFitCov += Gc * VxFit * TMatrixD(TMatrixD::kTransposed, Gc);
+    }
     assign(Vx, VxFit);
     assign(fVxy, -1. * (VxFit * GT)); // cov(xi, alpha)
   }

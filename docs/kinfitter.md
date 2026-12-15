@@ -46,6 +46,7 @@ The NDF is the number of equations minus the number of unknowns
 | Method | Equations | Unknowns | NDF | Particles used | Status* |
 | --- | --- | --- | --- | --- | --- |
 | `add4Constraint(lv)` | Σpᵢ − P_init = 0 (4) | – | 4 | all | ✅ verified |
+| `add4Constraint(lv, cov)` | as above, P_init measured with covariance `cov` | – | 4 | all | ✅ verified |
 | `addMassConstraint(m)` | (Σpᵢ)² − m² = 0 (1) | – | 1 | all (or first *n*, see below) | ✅ verified |
 | `addCommonVertexConstraint()` (= `addVertexConstraint()`) | closest approach of each charged track to the vertex (2 per track) | vertex (3) | 2·N_charged − 3 | all charged tracks; neutral hits through their direction | ✅ verified (B = 0, Bz, By, By(z), By(x,z), function) |
 | `addMissingParticleConstraint(lv, m)` | P_init − Σpᵢ − p_miss = 0 with E_miss = √(p⃗²_miss + m²) (4) | p⃗_miss (3) | 1 | all (1 track: solved as missing mass, see below) | ✅ verified with 1 and 2 tracks |
@@ -57,6 +58,23 @@ The NDF is the number of equations minus the number of unknowns
 ✅ means that, with smeared Λ → pπ⁻ tracks, the fit converges, fulfils the
 constraint, gives pulls distributed as N(0, 1) and a flat probability, and
 that its analytic derivatives agree with finite differences.
+
+**Uncertain initial system:** with `add4Constraint(lv, cov)` (or
+`setInitialStateCovariance(cov)` after `add4Constraint(lv)` /
+`addMissingParticleConstraint(lv, m)`) the initial four-momentum is a
+measurement, not a constant: `cov` is its 4×4 covariance in
+(px, py, pz, E) [MeV²], e.g. from beam divergence and momentum spread. Its
+components are fitted together with the tracks.
+- The constraint rows depend on P_init with derivative −1, so in the
+  Lagrange solution `cov` adds to D·V·Dᵀ, and the fitted initial system is
+  P_init + cov·λ.
+- χ² includes its deviation; the NDF is unchanged.
+- The fitted track covariances and pulls account for the spread.
+- `getFittedInitialState()` and `getFittedInitialStateCovariance()` return
+  the fitted initial system; the fitted daughters add up to it.
+- Without the covariance, an initial system that is not known exactly (a
+  diverging beam) makes the pulls too wide and piles P(χ²) up at 0.
+- Not used by MissingMass and 3C.
 
 **MissingParticle with a single measured track:** in the 4-equation form the
 matrix D·V·Dᵀ has rank ≤ 3 (only 1/p, θ, φ of one track enter), so it cannot
@@ -130,6 +148,20 @@ TVector3 v = fitter.getVertex();                // + getVertexCovariance()
   low-pT track passes the axis twice. `toParticleAt(out, mass, field, v)`
   gives the tangent line at the closest approach to a point v (momentum at
   a known vertex, for fits without a field).
+- **Material between the first measurement and the vertex**
+  (`KinFitMaterial`: thin layers on z planes with X/X0 maps, e.g. the CBM
+  CA station maps): `state.setMaterial(&mat)` crosses the layers between
+  the state's plane and a vertex estimate (`setMaterialEndZ(z)`; default
+  the point of `toParticleAt`, else the reference z) before the
+  conversion: the state is transported layer by layer, the Highland
+  scattering covariance of the slopes is added and q/p corrected for the
+  mean (Bethe-Bloch) energy loss of the `mass` passed to `toParticle`. A
+  layer on the state's own plane is not added (a Kalman-filter state at
+  its first hit contains it). With `mat.setTrackFitMass(m_fit)` (the mass
+  the track fit assumed for its scattering, CBM CA: the muon) the
+  (tx, ty, q/p) covariance is first rescaled to the mass hypothesis by
+  k = (p² + m²)/(p² + m_fit²). Order of use: one vertex estimate, the
+  conversion with the material up to it, then the fit.
 - **Momenta in a field:** kinematic and mass constraints use the momentum of
   each charged track at its point of closest approach to the fitted vertex
   (momentum conservation holds there, not at the track's reference point).

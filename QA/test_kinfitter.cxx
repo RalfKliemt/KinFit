@@ -30,6 +30,8 @@
 
 #include "KinFitter.h"
 
+#include <TDecompChol.h>
+
 #include <string>
 
 namespace {
@@ -663,6 +665,102 @@ KF_TEST(covariance_symmetric_and_refit_stable) {
   KF_CHECK(offDiag > 0);
   KF_CHECK(f.fit());
   KF_CHECK_NEAR(f.getChi2(), chi2, 1e-9 * std::max(1., chi2));
+}
+
+// 4C with an uncertain initial system: the true initial four-momentum is
+// spread with a covariance C (beam divergence / momentum spread). With
+// add4Constraint(lv, C) the fit is consistent again (flat P(chi2), unit
+// pulls of the tracks and of the fitted initial system against the true
+// one), the daughters add up to the fitted initial system, and C = 0 is
+// the exact 4C.
+KF_TEST(four_constraint_initial_state_covariance) {
+  const double sig[4] = {15., 15., 25., 20.}; // MeV: px, py, pz, E
+  TMatrixD C(4, 4);
+  for (int i = 0; i < 4; ++i)
+    C(i, i) = sig[i] * sig[i];
+  C(0, 1) = C(1, 0) = 0.3 * sig[0] * sig[1]; // some correlation
+  const int nEvents = 1000;
+  for (int withCov = 0; withCov < 2; ++withCov) {
+    TRandom3 rnd(906);
+    toy::Stats prob, initPull[4];
+    std::vector<toy::Stats> pulls(6);
+    int nConverged = 0, nBelow5 = 0;
+    TDecompChol chol(C);
+    KF_CHECK(chol.Decompose());
+    const TMatrixD U = chol.GetU(); // C = U^T U
+    for (int ev = 0; ev < nEvents; ++ev) {
+      Scenario s = makeScenario(C::FourC, true, rnd);
+      // nominal initial system = true one + Gaussian(C)
+      double z[4], dc[4] = {0, 0, 0, 0};
+      for (int k = 0; k < 4; ++k)
+        z[k] = rnd.Gaus();
+      for (int i = 0; i < 4; ++i)
+        for (int k = 0; k < 4; ++k)
+          dc[i] += U(k, i) * z[k];
+      const TLorentzVector truth = s.init;
+      const TLorentzVector nominal(truth.Px() + dc[0], truth.Py() + dc[1],
+                                   truth.Pz() + dc[2], truth.E() + dc[3]);
+      KinFitter f(s.cands);
+      if (withCov)
+        f.add4Constraint(nominal, C);
+      else
+        f.add4Constraint(nominal);
+      if (!f.fit())
+        continue;
+      ++nConverged;
+      prob.add(f.getProb());
+      nBelow5 += f.getProb() < 0.05;
+      for (int k = 0; k < 6; ++k) // 1/p, theta, phi of both tracks
+        pulls[k].add(f.getPull(5 * (k / 3) + k % 3));
+      if (!withCov)
+        continue;
+      const TLorentzVector &fit = f.getFittedInitialState();
+      const TMatrixD &V = f.getFittedInitialStateCovariance();
+      std::vector<KinFitParticle> d;
+      f.getDaughters(d);
+      const TLorentzVector diff = sum(d) - fit;
+      KF_CHECK_NEAR(diff.Px(), 0, 1e-2);
+      KF_CHECK_NEAR(diff.E(), 0, 1e-2);
+      const double fv[4] = {fit.Px(), fit.Py(), fit.Pz(), fit.E()};
+      const double tv[4] = {truth.Px(), truth.Py(), truth.Pz(), truth.E()};
+      for (int i = 0; i < 4; ++i) {
+        KF_CHECK(V(i, i) > 0 && V(i, i) < C(i, i));
+        initPull[i].add((fv[i] - tv[i]) / std::sqrt(V(i, i)));
+      }
+    }
+    kftest::info("4C, initial system spread, %s: converged %d/%d, <prob> = "
+                 "%.3f, P(prob<0.05) = %.3f",
+                 withCov ? "with C" : "without C", nConverged, nEvents,
+                 prob.mean(), double(nBelow5) / std::max(nConverged, 1));
+    if (withCov) {
+      KF_CHECK(nConverged >= 0.99 * nEvents);
+      KF_CHECK_NEAR(prob.mean(), 0.5, 0.04);
+      KF_CHECK_NEAR(double(nBelow5) / nConverged, 0.05, 0.025);
+      for (auto &p : pulls) {
+        KF_CHECK_NEAR(p.mean(), 0, 0.12);
+        KF_CHECK_NEAR(p.rms(), 1, 0.12);
+      }
+      for (int i = 0; i < 4; ++i) {
+        kftest::info("  fitted initial system - truth, component %d: pull "
+                     "mean %+.3f width %.3f", i, initPull[i].mean(),
+                     initPull[i].rms());
+        KF_CHECK_NEAR(initPull[i].mean(), 0, 0.12);
+        KF_CHECK_NEAR(initPull[i].rms(), 1, 0.12);
+      }
+    } else {
+      // the spread is ignored: P(chi2) piles up at 0 (and many fits fail)
+      KF_CHECK(nConverged > 0);
+      KF_CHECK(double(nBelow5) / nConverged > 0.2);
+    }
+  }
+  // C = 0: identical to the exact constraint
+  TRandom3 rnd(907);
+  Scenario s = makeScenario(C::FourC, true, rnd);
+  KinFitter a(s.cands), b(s.cands);
+  a.add4Constraint(s.init);
+  b.add4Constraint(s.init, TMatrixD(4, 4));
+  KF_CHECK(a.fit() && b.fit());
+  KF_CHECK_NEAR(a.getChi2(), b.getChi2(), 1e-9 * std::max(1., a.getChi2()));
 }
 
 KF_TEST_MAIN()

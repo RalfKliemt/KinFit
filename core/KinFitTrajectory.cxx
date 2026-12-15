@@ -205,6 +205,7 @@ void KinFitTrajectory::transportJacobian(double s, Vec &pos, Vec &dir,
       KinFitTrajectory tm = fromTrackParameters(pm[0], pm[1], pm[2], pm[3],
                                                 pm[4], fCharge, fField);
       tp.fMaxStep = tm.fMaxStep = fMaxStep;
+      tp.fMaxPath = tm.fMaxPath = fMaxPath;
       Vec rp, dp, rm, dm;
       tp.propagateRK(s, n, rp, dp, nullptr);
       tm.propagateRK(s, n, rm, dm, nullptr);
@@ -423,7 +424,7 @@ double KinFitTrajectory::closestApproach(const Vec &point, Vec &pos, Vec &dir,
     if (gp < 0.1)
       gp = 1.; // not convex here: plain gradient step
     const double step = std::clamp(g / gp, -maxStep, maxStep);
-    s -= step;
+    s = std::clamp(s - step, -fMaxPath, fMaxPath); // see setMaxPathLength
     if (std::abs(step) < 1e-10 * (1. + std::abs(s)))
       break;
   }
@@ -446,6 +447,8 @@ bool KinFitTrajectory::trackParameters(double &invP, double &theta,
   const double curv = curvature(fPos);
   const double maxStep = curv > 0 ? 0.25 / curv : 1e30;
   s = std::clamp(s, -maxStep, maxStep);
+  if (std::abs(s) > fMaxPath)
+    return false;
   for (int iter = 0; iter < 200 && !ok; ++iter) {
     propagateRaw(s, pos, dir, &dt);
     const double h = pos[0] * dir[0] + pos[1] * dir[1];
@@ -457,6 +460,8 @@ bool KinFitTrajectory::trackParameters(double &invP, double &theta,
       break;
     const double step = std::clamp(h / hp, -maxStep, maxStep);
     s -= step;
+    if (std::abs(s) > fMaxPath)
+      return false; // PCA not within reach (setMaxPathLength)
     ok = std::abs(step) < 1e-10 * (1. + std::abs(s));
   }
   propagateRaw(s, pos, dir, nullptr);
