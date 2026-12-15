@@ -78,6 +78,15 @@ kinfit_add_test(test_vertexfit
         neutral_mass_fixed_origin legacy_vertex_uses_all_tracks
         lambda_mass_vertex_ByZ)
 
+kinfit_add_test(test_cascade
+  LABELS core fitter vertex field
+  CASES v0_mother_exact v0_mother_pulls_Bz v0_mother_pulls_ByZ
+        double_k0s_pv_Bz double_k0s_pv_ByZ double_k0s_pv_primaries_ByZ
+        charged_mother_pulls_Bz charged_mother_pulls_ByZ
+        xi_chain_exact xi_chain_pulls_Bz xi_chain_pulls_ByZ
+        xi_global_exact xi_global_vs_sequential_Bz
+        xi_global_vs_sequential_ByZ double_k0s_global_ByZ)
+
 kinfit_add_test(test_decaycandfinder
   LABELS core vertex
   CASES momentum_from_daughter_energies direction_from_vertices

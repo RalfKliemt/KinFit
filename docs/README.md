@@ -31,6 +31,7 @@ their covariances, χ², fit probability and pulls.
 | `KinFitMaterial` | Thin material layers on z planes (X/X0 maps): multiple scattering and energy loss for `KinFitTrackStateZ` |
 | `KinFitVertexFinder` | Least-squares common point of straight tracks |
 | `KinFitVertexFinderField` | Common point of tracks in any field model (B = 0, constant Bz/By, maps, function) |
+| `KinFitDecayChain` | Global fit of a decay tree with several vertices (e.g. Ξ⁻ → Λπ⁻ → pπ⁻π⁻ + primary vertex, or two V0s from one primary vertex), with pointing and mass constraints |
 | `KinFitDecayCandFinder` | Builds a decaying "mother" candidate (e.g. Λ) from its daughters and two vertices, as input for a 3C fit |
 | `KinFitDecayBuilder` | Loops over all particle combinations of an event and keeps the best fit |
 | `KinFitAnalyzer` | Reads a tree of `KinFitParticle`s, runs `KinFitDecayBuilder` per event, writes the best fit |

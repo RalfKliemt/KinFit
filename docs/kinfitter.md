@@ -191,6 +191,81 @@ TVector3 v = fitter.getVertex();                // + getVertexCovariance()
   map about 150 µs (with finite differences of the whole closest-approach
   search: 145 and 1100 µs).
 
+### Decay chains: the fitted mother as a track
+
+`getVertexMother(mother, mass)` turns a common-vertex fit into a track for
+the next fit: the momentum is the sum of the daughter momenta at the
+fitted vertex, the charge the sum of their charges, and (1/p, θ, φ, R, Z)
+are those of its trajectory through the vertex (a straight line for a
+neutral, a helix in the field for a charged mother). Its 5×5 covariance
+comes from the full fitted covariance of the daughters and the vertex,
+including their correlations. Two K0S → π⁺π⁻ from one primary vertex:
+
+```cpp
+KinFitParticle k0[2];
+for (int i = 0; i < 2; ++i) {
+  KinFitter v0({pip[i], pim[i]});
+  v0.setField(field);
+  v0.addMassVtxConstraint(mK0S);        // V0: mass + decay vertex
+  if (!v0.fit() || !v0.getVertexMother(k0[i], mK0S))
+    return;
+}
+KinFitter pv({k0[0], k0[1]});           // + charged primaries if any
+pv.setField(field);
+pv.addCommonVertexConstraint();         // two neutral lines: NDF 1
+pv.fit();
+```
+
+Cascades work the same way, one vertex at a time: Λ → p π⁻ (mass +
+vertex) gives the Λ line; the Λ line and the π⁻ (mass + vertex, m_Ξ) give
+the Ξ⁻, a helix through its decay vertex; that helix and the charged
+primaries give the primary vertex. Tested in `QA/test_cascade.cxx`: line
+and helix pulls, primary vertex from two K0S alone and with charged
+primaries, and the full Ξ⁻ chain (all vertex and track pulls, flat
+probabilities at every stage).
+**Global fit of the whole tree** (`KinFitDecayChain`): all vertices at
+once, with the same Lagrange-multiplier method. Each track passes through
+its vertex (2 equations), the decaying particle of every vertex with a
+parent passes through the parent vertex (2 equations; line or helix, its
+momentum the sum of its daughters at the decay vertex), and each vertex
+can carry a mass constraint (1 equation). Unknowns: 3 per vertex.
+
+```cpp
+KinFitDecayChain c;
+c.setField(field);
+const int pv = c.addVertex();                  // parent first
+const int xi = c.addVertex(pv, mXi);           // Xi- produced at pv
+const int la = c.addVertex(xi, mLambda);       // Lambda produced at xi
+c.addTrack(la, proton); c.addTrack(la, piLambda);
+c.addTrack(xi, piXi);
+c.addTrack(pv, prim1);  c.addTrack(pv, prim2);
+c.fit();                                       // NDF 7
+c.getVertex(la); c.getVertexCovariance(la);    // also cov(v_i, v_j)
+c.getMother(xi, xiTrack);                      // as getVertexMother
+c.getTrack(k); c.getPull(5 * k + j);
+```
+
+- Start values: from the deepest vertex up, each from
+  `KinFitVertexFinderField` with its tracks and its children's mothers
+  (`setStartVertex(i, v)` overrides).
+- Derivatives: central differences; a track parameter re-evaluates only
+  that track, a vertex coordinate only the tracks at that vertex.
+- Same information as the sequential fit, used both ways: the primary
+  vertex is the same (Ξ⁻ toy: identical rms), the decay vertices improve
+  because the downstream ones also see the primary vertex (Ξ⁻ vertex
+  rms −8 %, Λ −5 % in x, y). χ² and NDF equal those of the three
+  sequential fits combined; the probability is flat, all pulls ≈ 1.
+- Cost (toy, 5 tracks, 3 vertices): below 1 ms per fit in a uniform field,
+  below 9 ms in a By(z) map (Runge-Kutta in every derivative).
+- The fitted vertices of a chain are strongly correlated; the correlation
+  determinant of their covariance is often 10⁻¹⁸ or smaller, so the
+  inversion only requires positive definiteness there.
+- Neutral hits (`fromNeutralHit`) are not supported.
+
+`KinFitDecayCandFinder` instead builds the mother line from two assumed
+vertices; it cannot be used to fit the primary vertex, since its line
+passes through the assumed one.
+
 The former `addVertexConstraint()` (first two tracks, straight lines, no
 vertex returned) is replaced by this constraint; for two straight tracks
 both have NDF 1 and give the same χ² (checked on the toy).
@@ -225,6 +300,7 @@ converge; fixed.)
 | `getChi2()`, `getProb()`, `getNDF()` | χ², `TMath::Prob(χ², NDF)` and NDF |
 | `getDaughter(i)`, `getDaughters(vec)` | fitted tracks: updated four-vector (same mass), R, Z and the full 5×5 fitted covariance |
 | `getMother()` | 3C only: fitted mother with fitted \|p\| and 5×5 covariance (incl. 1/p correlations) |
+| `getVertexMother(m, mass)` | common vertex only: the decaying particle of all fitted particles at the fitted vertex as a track with 5×5 covariance (see "Decay chains") |
 | `getMissingDaughter()` | MissingParticle only: fitted four-vector of the missing particle |
 | `getMissingDaughterCovariance()` | MissingParticle only: 3×3 covariance of its (px, py, pz) |
 | `getFittedCovariance()` | full fitted covariance of all measured parameters, incl. correlations between tracks (ordering as for the pulls) |

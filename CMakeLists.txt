@@ -46,11 +46,11 @@ set(CORE_CLASSES
     KinFitDecayCandFinder KinFitCoordinateConversion KinFitField
     KinFitFieldUniform KinFitFieldByZ KinFitFieldByXZ KinFitFieldFunction
     KinFitTrajectory KinFitVertexFinderField KinFitFieldGrid
-    KinFitTrackStateZ KinFitMaterial)
+    KinFitTrackStateZ KinFitMaterial KinFitDecayChain)
 set(ANALYSIS_CLASSES KinFitAnalyzer KinFitDecayBuilder)
-# Internal helpers of KinFitter: compiled into the library, but neither
+# Internal helpers of KinFitter and KinFitDecayChain: compiled into the library, but neither
 # installed nor part of the ROOT dictionary.
-set(INTERNAL_CLASSES KinFitFourMomentum KinFitTrackKinematics)
+set(INTERNAL_CLASSES KinFitFourMomentum KinFitTrackKinematics KinFitLinalg)
 
 set(SRCFILES)
 set(HFILES)

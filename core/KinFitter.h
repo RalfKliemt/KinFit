@@ -397,6 +397,27 @@ public:
   /** @brief Common-vertex fit: 3x3 covariance of the fitted vertex. */
   const TMatrixD &getVertexCovariance() const { return fVertexCov; }
 
+  /** @brief Common-vertex fit: the decaying particle formed by all fitted
+   * particles at the fitted vertex, as a track that can enter another fit
+   * (e.g. a V0 in the common-vertex fit of the primary vertex, or a
+   * Lambda in the Xi vertex).
+   *
+   * Momentum = sum of the daughter momenta at the vertex, charge = sum of
+   * the charges. The parameters (1/p, theta, phi, R, Z) are those of its
+   * trajectory through the vertex at the PCA to the z axis: a straight
+   * line for a neutral, a helix in the fit's field for a charged mother
+   * (as KinFitTrajectory::trackParameters). The 5x5 covariance is
+   * propagated from the full fitted covariance of the daughters, the
+   * vertex and their correlations (numerical Jacobian; an uncertain
+   * initial system, setInitialStateCovariance(), is not included). The
+   * particle's vertex is set to the fitted vertex.
+   * @param mass mass hypothesis [MeV/c^2]; < 0: invariant mass of the
+   *        fitted particles (equal to the constrained mass after a mass
+   *        constraint on all of them)
+   * @return false (mother unchanged) without a successful common-vertex
+   *         fit or if the trajectory parameters cannot be computed. */
+  bool getVertexMother(KinFitParticle &mother, double mass = -1.) const;
+
   /** @brief Measured parameters and start values of the unknowns as used by
    * fit() (for diagnostics and tests of f_eval / Feta_eval / Fxi_eval).
    * @return false if no start vertex could be found. */

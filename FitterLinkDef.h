@@ -26,5 +26,6 @@
 #pragma link C++ class KinFitTrackStateZ;
 #pragma link C++ class KinFitMaterial;
 #pragma link C++ struct KinFitMaterial::Layer;
+#pragma link C++ class KinFitDecayChain;
 
 #endif

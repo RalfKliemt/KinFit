@@ -16,6 +16,7 @@
 
 #include "KinFitter.h"
 #include "KinFitFourMomentum.h"
+#include "KinFitLinalg.h"
 #include "KinFitTrackKinematics.h"
 #include "KinFitTrajectory.h"
 #include "KinFitVertexFinderField.h"
@@ -34,90 +35,9 @@
 
 const size_t cov_dim = 5;
 
-namespace {
-/** Resize dst to the shape of src and copy (TMatrixD::operator= requires
- * equal shapes). */
-void assign(TMatrixD &dst, const TMatrixD &src) {
-  dst.ResizeTo(src);
-  dst = src;
-}
-
-/**
- * Invert a symmetric positive-definite matrix in place (Cholesky, uses the
- * lower triangle; the result is exactly symmetric). Fails if the matrix is
- * not positive definite or near-singular: det / prod(diag) is the
- * determinant of the corresponding correlation matrix, in (0, 1] and
- * independent of the units of the rows. (Before, TMatrixD::Invert() and a
- * test for det == 0 only, so near-singular systems gave garbage.)
- */
-bool invertSPD(TMatrixD &m, double minCorrDet = 1e-12) {
-  const int n = m.GetNrows();
-  std::vector<double> L(n * n, 0.), Li(n * n, 0.);
-  double logCorrDet = 0;
-  for (int j = 0; j < n; ++j) {
-    const double ajj = m(j, j);
-    if (!(ajj > 0) || !std::isfinite(ajj))
-      return false;
-    double sum = ajj;
-    for (int k = 0; k < j; ++k)
-      sum -= L[j * n + k] * L[j * n + k];
-    if (!(sum > 0))
-      return false;
-    const double ljj = std::sqrt(sum);
-    L[j * n + j] = ljj;
-    logCorrDet += std::log(sum / ajj);
-    for (int i = j + 1; i < n; ++i) {
-      double t = m(i, j);
-      for (int k = 0; k < j; ++k)
-        t -= L[i * n + k] * L[j * n + k];
-      L[i * n + j] = t / ljj;
-    }
-  }
-  if (logCorrDet < std::log(minCorrDet))
-    return false;
-  // L^-1 (lower triangular), then m^-1 = L^-T L^-1
-  for (int i = 0; i < n; ++i) {
-    Li[i * n + i] = 1. / L[i * n + i];
-    for (int j = 0; j < i; ++j) {
-      double t = 0;
-      for (int k = j; k < i; ++k)
-        t -= L[i * n + k] * Li[k * n + j];
-      Li[i * n + j] = t / L[i * n + i];
-    }
-  }
-  for (int i = 0; i < n; ++i)
-    for (int j = 0; j <= i; ++j) {
-      double t = 0;
-      for (int k = i; k < n; ++k)
-        t += Li[k * n + i] * Li[k * n + j];
-      m(i, j) = m(j, i) = t;
-    }
-  return true;
-}
-
-/** Bring (theta, phi) of a fitted track back to [0, pi] x (-pi, pi]. A
- * negative theta describes the same line as (-theta, phi + pi) with R -> -R;
- * the covariance rows of theta and R change sign accordingly. Indices refer
- * to the (1/p, theta, phi, R, Z) ordering of cov. */
-void normaliseAngles(double &theta, double &phi, double &R, TMatrixD &cov) {
-  // std::remainder instead of loops (TVector2::Phi_mpi_pi subtracts 2 pi
-  // until in range: practically endless for the huge angles of a diverged
-  // fit). Non-finite values are left alone.
-  if (!std::isfinite(theta) || !std::isfinite(phi))
-    return;
-  theta = std::remainder(theta, TMath::TwoPi()); // (-pi, pi]
-  if (theta < 0) {
-    theta = -theta;
-    phi += TMath::Pi();
-    R = -R;
-    const double sign[5] = {1, -1, 1, -1, 1};
-    for (int i = 0; i < 5; ++i)
-      for (int j = 0; j < 5; ++j)
-        cov(i, j) *= sign[i] * sign[j];
-  }
-  phi = std::remainder(phi, TMath::TwoPi());
-}
-} // namespace
+using kinfit::assign;
+using kinfit::invertSPD;
+using kinfit::normaliseAngles;
 
 // Main KinFitter constructor.
 KinFitter::KinFitter(const std::vector<KinFitParticle> &cands)
@@ -550,6 +470,104 @@ bool KinFitter::getStartValues(TMatrixD &yOut, TMatrixD &xiOut) const {
   yOut.ResizeTo(y);
   yOut = y;
   return startValues(xiOut);
+}
+
+bool KinFitter::getVertexMother(KinFitParticle &mother, double mass) const {
+  const int nx = nUnmeasured();
+  if (!fCommonVertex || fYFit.GetNrows() != fyDim || x.GetNrows() != nx ||
+      Vx.GetNrows() != nx || fVxy.GetNrows() != nx)
+    return false;
+  double charge = 0;
+  for (int q = 0; q < fN; ++q)
+    charge += fCharge[q];
+
+  // Mother parameters as a function of all fitted quantities z = (alpha, xi)
+  const int n = fyDim + nx;
+  auto split = [&](const std::vector<double> &z, TMatrixD &a, TMatrixD &xi) {
+    a.ResizeTo(fyDim, 1);
+    xi.ResizeTo(nx, 1);
+    for (int i = 0; i < fyDim; ++i)
+      a(i, 0) = z[i];
+    for (int i = 0; i < nx; ++i)
+      xi(i, 0) = z[fyDim + i];
+  };
+  auto params = [&](const std::vector<double> &z, double out[5],
+                    TLorentzVector *sum) {
+    TMatrixD a, xi;
+    split(z, a, xi);
+    TVector3 P;
+    double E = 0;
+    for (const KinFitTrackKinematics &k : kinematics(a, xi, false)) {
+      P += TVector3(k.px, k.py, k.pz);
+      E += k.E;
+    }
+    if (sum)
+      sum->SetPxPyPzE(P.X(), P.Y(), P.Z(), E);
+    const int vo = vertexOffset();
+    const TVector3 v(xi(vo, 0), xi(vo + 1, 0), xi(vo + 2, 0));
+    return KinFitTrajectory(v, P, charge, fField.get())
+        .trackParameters(out[0], out[1], out[2], out[3], out[4]);
+  };
+
+  std::vector<double> z(n);
+  for (int i = 0; i < fyDim; ++i)
+    z[i] = fYFit(i, 0);
+  for (int i = 0; i < nx; ++i)
+    z[fyDim + i] = x(i, 0);
+  TMatrixD C(n, n); // joint covariance of (alpha, xi)
+  for (int i = 0; i < fyDim; ++i)
+    for (int j = 0; j < fyDim; ++j)
+      C(i, j) = fVFit(i, j);
+  for (int i = 0; i < nx; ++i) {
+    for (int j = 0; j < nx; ++j)
+      C(fyDim + i, fyDim + j) = Vx(i, j);
+    for (int j = 0; j < fyDim; ++j)
+      C(fyDim + i, j) = C(j, fyDim + i) = fVxy(i, j);
+  }
+
+  double eta[5];
+  TLorentzVector sum;
+  if (!params(z, eta, &sum))
+    return false;
+
+  // Central differences, steps of 1e-3 of each input's uncertainty
+  TMatrixD J(cov_dim, n);
+  for (int i = 0; i < n; ++i) {
+    const double sigma = C(i, i) > 0 ? std::sqrt(C(i, i)) : 0.;
+    if (sigma == 0)
+      continue;
+    const double h = 1e-3 * sigma;
+    std::vector<double> zp(z), zm(z);
+    zp[i] += h;
+    zm[i] -= h;
+    double ep[5], em[5];
+    if (!params(zp, ep, nullptr) || !params(zm, em, nullptr))
+      return false;
+    for (size_t j = 0; j < cov_dim; ++j) {
+      double d = ep[j] - em[j];
+      if (j == 2)
+        d = TVector2::Phi_mpi_pi(d);
+      J(j, i) = d / (2 * h);
+    }
+  }
+  TMatrixD cov = J * C * TMatrixD(TMatrixD::kTransposed, J);
+  for (size_t i = 0; i < cov_dim; ++i)
+    for (size_t j = 0; j < i; ++j)
+      cov(i, j) = cov(j, i) = 0.5 * (cov(i, j) + cov(j, i));
+
+  const double m =
+      mass >= 0 ? mass : (sum.M2() > 0 ? std::sqrt(sum.M2()) : 0.);
+  const double p = 1. / eta[0];
+  TLorentzVector lv;
+  lv.SetXYZM(p * std::sin(eta[1]) * std::cos(eta[2]),
+             p * std::sin(eta[1]) * std::sin(eta[2]), p * std::cos(eta[1]), m);
+  mother = KinFitParticle(lv, eta[3], eta[4]);
+  mother.setCharge(charge);
+  mother.setCovariance(cov);
+  mother.setVertexX(fVertex.X());
+  mother.setVertexY(fVertex.Y());
+  mother.setVertexZ(fVertex.Z());
+  return true;
 }
 
 namespace {
