@@ -95,6 +95,18 @@ public:
   /** @brief Start value of a vertex instead of the estimate. */
   void setStartVertex(int vertex, const TVector3 &v);
 
+  /** @brief Derivatives of the constraints. Analytic (default): track
+   * rows from KinFitTrajectory::closestApproachJacobian (closed form for
+   * uniform fields; Runge-Kutta differences at fixed step count for maps,
+   * as in KinFitter), mother rows by the chain rule through the daughters'
+   * momenta, with the derivatives of each mother trajectory w.r.t. its own
+   * state (decay vertex, momentum, parent vertex: 9 inputs) by central
+   * differences. setNumericalDerivatives(true): central differences of
+   * the whole constraint vector for every measured parameter and vertex
+   * coordinate instead (slower, same results; for cross-checks). */
+  void setNumericalDerivatives(bool val = true) { fNumerical = val; }
+  bool getNumericalDerivatives() const { return fNumerical; }
+
   void setNumberOfIterations(int n) { fNumIterations = n; }
   void setVerbosity(int v) { fVerbose = v; }
 
@@ -145,6 +157,10 @@ public:
   /** @brief Constraint values at (measured parameters a, vertices xi) and
    * their derivatives, for tests (a: 5 per track; xi: 3 per vertex). */
   TMatrixD constraints(const TMatrixD &a, const TMatrixD &xi) const;
+  /** @brief Derivatives of constraints() w.r.t. a (D) and xi (E) as used
+   * by the fit (see setNumericalDerivatives). */
+  bool derivatives(const TMatrixD &a, const TMatrixD &xi, TMatrixD &D,
+                   TMatrixD &E) const;
   /** @brief Measured parameters and start values of the vertices. */
   bool getStartValues(TMatrixD &a, TMatrixD &xi) const;
 
@@ -185,6 +201,7 @@ private:
   std::vector<KinFitParticle> fCands, fFitted;
   int fNumIterations = 30;
   int fVerbose = 0;
+  bool fNumerical = false; // default: analytic derivatives
 
   TMatrixD fY, fV;          // measured parameters and covariance
   TMatrixD fYFit, fX;       //! fitted parameters and vertices
@@ -221,6 +238,13 @@ private:
   /** Constraints and their derivatives w.r.t. a (D) and xi (E). */
   bool evaluate(const TMatrixD &a, const TMatrixD &xi, TMatrixD &f,
                 TMatrixD *D, TMatrixD *E) const;
+  /** evaluate() with analytic derivatives (see setNumericalDerivatives). */
+  bool evaluateAnalytic(const TMatrixD &a, const TMatrixD &xi, TMatrixD &f,
+                        TMatrixD &D, TMatrixD &E) const;
+  /** Mother trajectory of vertex j through v with momentum P, closest
+   * approach to the parent point vp: residuals (2) and direction there (3). */
+  bool motherLocal(int j, const TVector3 &v, const TVector3 &P,
+                   const TVector3 &vp, double out[5]) const;
   bool startValues(TMatrixD &xi) const;
   void updateTracks();
 

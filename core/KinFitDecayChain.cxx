@@ -220,12 +220,183 @@ TMatrixD KinFitDecayChain::assemble(const TMatrixD &a, const TMatrixD &xi,
 
 TMatrixD KinFitDecayChain::constraints(const TMatrixD &a,
                                        const TMatrixD &xi) const {
+  // vertex charges are set by prepare() (also before the first fit)
+  KinFitDecayChain tmp(*this);
+  tmp.prepare();
   bool ok;
-  return assemble(a, xi, approaches(a, xi), ok);
+  return tmp.assemble(a, xi, tmp.approaches(a, xi), ok);
+}
+
+bool KinFitDecayChain::derivatives(const TMatrixD &a, const TMatrixD &xi,
+                                   TMatrixD &D, TMatrixD &E) const {
+  KinFitDecayChain tmp(*this);
+  tmp.prepare();
+  TMatrixD f;
+  return tmp.evaluate(a, xi, f, &D, &E);
+}
+
+bool KinFitDecayChain::motherLocal(int j, const TVector3 &v,
+                                   const TVector3 &P, const TVector3 &vp,
+                                   double out[5]) const {
+  const KinFitTrajectory t(v, P, fVtx[j].charge, fField.get());
+  TVector3 pos, dir;
+  const double s = t.closestApproach(vp, pos, dir);
+  if (!std::isfinite(s) || !std::isfinite(pos.X()))
+    return false;
+  residuals(pos, dir, vp, fVtx[j].axis, out[0], out[1]);
+  out[2] = dir.X();
+  out[3] = dir.Y();
+  out[4] = dir.Z();
+  return true;
+}
+
+bool KinFitDecayChain::evaluateAnalytic(const TMatrixD &a, const TMatrixD &xi,
+                                        TMatrixD &f, TMatrixD &D,
+                                        TMatrixD &E) const {
+  const int ny = a.GetNrows(), nx = xi.GetNrows(), n = ny + nx;
+  const int nT = fTracks.size(), nV = fVtx.size();
+  const int rows = nRows();
+  f.ResizeTo(rows, 1);
+  TMatrixD J(rows, n); // d f / d(a, xi)
+  // --- tracks: residuals at their vertex, momentum there ---
+  std::vector<TVector3> pk(nT);
+  std::vector<double> Ek(nT);
+  std::vector<TMatrixD> dPk(nT, TMatrixD(3, n));
+  std::vector<std::vector<double>> dEk(nT, std::vector<double>(n, 0.));
+  for (int k = 0; k < nT; ++k) {
+    const int o = 5 * k, vo = ny + 3 * fTracks[k].vertex;
+    const TVector3 v = vertexAt(xi, fTracks[k].vertex);
+    const KinFitTrajectory t = KinFitTrajectory::fromTrackParameters(
+        a(o, 0), a(o + 1, 0), a(o + 2, 0), a(o + 3, 0), a(o + 4, 0),
+        fTracks[k].charge, fField.get());
+    KinFitTrajectory::Approach ap;
+    t.closestApproachJacobian({v.X(), v.Y(), v.Z()}, ap);
+    if (!std::isfinite(ap.s) || !std::isfinite(ap.pos[0]))
+      return false;
+    double res[2], dRes[2][8];
+    kinfit::approachResiduals(ap, v, fTracks[k].axis, res, dRes);
+    for (int r = 0; r < 2; ++r) {
+      f(2 * k + r, 0) = res[r];
+      for (int m = 0; m < 5; ++m)
+        J(2 * k + r, o + m) = dRes[r][m];
+      for (int c = 0; c < 3; ++c)
+        J(2 * k + r, vo + c) = dRes[r][5 + c];
+    }
+    const double p = 1. / a(o, 0), mass = fTracks[k].mass;
+    pk[k].SetXYZ(p * ap.dir[0], p * ap.dir[1], p * ap.dir[2]);
+    Ek[k] = std::sqrt(p * p + mass * mass);
+    for (int i = 0; i < 3; ++i) {
+      for (int m = 0; m < 5; ++m)
+        dPk[k](i, o + m) = p * ap.dDir[i][m];
+      dPk[k](i, o) -= p * p * ap.dir[i]; // dp/d(1/p) = -p^2
+      for (int c = 0; c < 3; ++c)
+        dPk[k](i, vo + c) = p * ap.dDir[i][5 + c];
+    }
+    dEk[k][o] = -p * p * p / Ek[k];
+  }
+
+  // --- mothers, deepest first ---
+  std::vector<TVector3> P(nV);
+  std::vector<double> Ev(nV, 0.);
+  std::vector<TMatrixD> dP(nV, TMatrixD(3, n));
+  std::vector<std::vector<double>> dE(nV, std::vector<double>(n, 0.));
+  // per vertex with a parent: local values (r0, r1, dir) and their total
+  // derivatives
+  std::vector<double> loc(5 * nV, 0.);
+  std::vector<TMatrixD> dLoc(nV, TMatrixD(5, n));
+  for (int j = nV - 1; j >= 0; --j) {
+    const Vertex &vt = fVtx[j];
+    for (int k : vt.tracks) {
+      P[j] += pk[k];
+      Ev[j] += Ek[k];
+      dP[j] += dPk[k];
+      for (int i = 0; i < n; ++i)
+        dE[j][i] += dEk[k][i];
+    }
+    for (int c : vt.children) {
+      const double pc = P[c].Mag();
+      const TVector3 u = P[c].Unit();
+      const double dir[3] = {loc[5 * c + 2], loc[5 * c + 3], loc[5 * c + 4]};
+      for (int i = 0; i < 3; ++i) {
+        P[j][i] += pc * dir[i];
+        for (int col = 0; col < n; ++col) {
+          const double dpc = u.X() * dP[c](0, col) + u.Y() * dP[c](1, col) +
+                             u.Z() * dP[c](2, col);
+          dP[j](i, col) += dir[i] * dpc + pc * dLoc[c](2 + i, col);
+        }
+      }
+      Ev[j] += Ev[c];
+      for (int i = 0; i < n; ++i)
+        dE[j][i] += dE[c][i];
+    }
+    if (vt.parent < 0)
+      continue;
+    // local derivatives of the mother trajectory w.r.t. (v_j, P_j, v_par)
+    const TVector3 v = vertexAt(xi, j), vp = vertexAt(xi, vt.parent);
+    if (P[j].Mag2() == 0 || !motherLocal(j, v, P[j], vp, &loc[5 * j]))
+      return false;
+    double G[5][9];
+    const double hP = 1e-6 * P[j].Mag(), hV = 1e-4;
+    for (int m = 0; m < 9; ++m) {
+      TVector3 v1(v), v2(v), P1(P[j]), P2(P[j]), q1(vp), q2(vp);
+      const double h = (m >= 3 && m < 6) ? hP : hV;
+      if (m < 3) {
+        v1[m] += h;
+        v2[m] -= h;
+      } else if (m < 6) {
+        P1[m - 3] += h;
+        P2[m - 3] -= h;
+      } else {
+        q1[m - 6] += h;
+        q2[m - 6] -= h;
+      }
+      double o1[5], o2[5];
+      if (!motherLocal(j, v1, P1, q1, o1) || !motherLocal(j, v2, P2, q2, o2))
+        return false;
+      for (int r = 0; r < 5; ++r)
+        G[r][m] = (o1[r] - o2[r]) / (2 * h);
+    }
+    for (int r = 0; r < 5; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        dLoc[j](r, ny + 3 * j + c) += G[r][c];
+        dLoc[j](r, ny + 3 * vt.parent + c) += G[r][6 + c];
+      }
+      for (int col = 0; col < n; ++col)
+        dLoc[j](r, col) += G[r][3] * dP[j](0, col) +
+                           G[r][4] * dP[j](1, col) + G[r][5] * dP[j](2, col);
+    }
+  }
+
+  // --- pointing and mass rows (order as assemble()) ---
+  int row = 2 * nT;
+  for (int j = 0; j < nV; ++j) {
+    const Vertex &vt = fVtx[j];
+    if (vt.parent >= 0)
+      for (int r = 0; r < 2; ++r, ++row) {
+        f(row, 0) = loc[5 * j + r];
+        for (int col = 0; col < n; ++col)
+          J(row, col) = dLoc[j](r, col);
+      }
+    if (vt.mass > 0) {
+      f(row, 0) = Ev[j] * Ev[j] - P[j].Mag2() - vt.mass * vt.mass;
+      for (int col = 0; col < n; ++col)
+        J(row, col) = 2 * Ev[j] * dE[j][col] -
+                      2 * (P[j].X() * dP[j](0, col) +
+                           P[j].Y() * dP[j](1, col) + P[j].Z() * dP[j](2, col));
+      ++row;
+    }
+  }
+  D.ResizeTo(rows, ny);
+  E.ResizeTo(rows, nx);
+  D = J.GetSub(0, rows - 1, 0, ny - 1);
+  E = J.GetSub(0, rows - 1, ny, n - 1);
+  return true;
 }
 
 bool KinFitDecayChain::evaluate(const TMatrixD &a, const TMatrixD &xi,
                                 TMatrixD &f, TMatrixD *D, TMatrixD *E) const {
+  if (!fNumerical && D && E)
+    return evaluateAnalytic(a, xi, f, *D, *E);
   const std::vector<Approach> ap = approaches(a, xi);
   bool ok;
   assign(f, assemble(a, xi, ap, ok));

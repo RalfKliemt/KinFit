@@ -85,7 +85,8 @@ kinfit_add_test(test_cascade
         charged_mother_pulls_Bz charged_mother_pulls_ByZ
         xi_chain_exact xi_chain_pulls_Bz xi_chain_pulls_ByZ
         xi_global_exact xi_global_vs_sequential_Bz
-        xi_global_vs_sequential_ByZ double_k0s_global_ByZ)
+        xi_global_vs_sequential_ByZ double_k0s_global_ByZ
+        chain_derivatives_Bz chain_derivatives_ByZ)
 
 kinfit_add_test(test_decaycandfinder
   LABELS core vertex

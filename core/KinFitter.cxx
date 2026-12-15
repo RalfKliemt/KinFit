@@ -357,51 +357,7 @@ KinFitter::kinematics(const TMatrixD &m, const TMatrixD &xi,
 void KinFitter::vertexResiduals(const double eta[5], int q, const TVector3 &v,
                                 double res[2], double (*dRes)[8]) const {
   const KinFitTrajectory::Approach &ap = approach(eta, q, v, dRes != nullptr);
-  const KinFitTrajectory::Vec vv = {v.X(), v.Y(), v.Z()};
-  const KinFitTrajectory::Vec &pos = ap.pos, &dir = ap.dir;
-  // Distance vector at the point of closest approach (perpendicular to the
-  // track), in two directions e1 = dir x a / |.|, e2 = dir x e1.
-  const TVector3 &ax = fVtxAxis[q];
-  const double a[3] = {ax.X(), ax.Y(), ax.Z()};
-  auto cross = [](const double *x, const double *y, double *out) {
-    out[0] = x[1] * y[2] - x[2] * y[1];
-    out[1] = x[2] * y[0] - x[0] * y[2];
-    out[2] = x[0] * y[1] - x[1] * y[0];
-  };
-  double e1[3], e2[3];
-  cross(dir.data(), a, e1);
-  const double n1 = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
-  for (double &c : e1)
-    c /= n1;
-  cross(dir.data(), e1, e2);
-  const double d[3] = {pos[0] - vv[0], pos[1] - vv[1], pos[2] - vv[2]};
-  res[0] = d[0] * e1[0] + d[1] * e1[1] + d[2] * e1[2];
-  res[1] = d[0] * e2[0] + d[1] * e2[1] + d[2] * e2[2];
-  if (!dRes)
-    return;
-  // res_k = d . e_k with d = pos - v:
-  //   de1 = (1 - e1 e1^T) (ddir x a) / |dir x a|,  de2 = ddir x e1 + dir x de1
-  for (int j = 0; j < 8; ++j) {
-    const double dd[3] = {ap.dPos[0][j] - (j == 5), ap.dPos[1][j] - (j == 6),
-                          ap.dPos[2][j] - (j == 7)};
-    const double dDir[3] = {ap.dDir[0][j], ap.dDir[1][j], ap.dDir[2][j]};
-    double u[3], de1[3], t1[3], t2[3], de2[3];
-    cross(dDir, a, u);
-    const double ue = u[0] * e1[0] + u[1] * e1[1] + u[2] * e1[2];
-    for (int i = 0; i < 3; ++i)
-      de1[i] = (u[i] - ue * e1[i]) / n1;
-    cross(dDir, e1, t1);
-    cross(dir.data(), de1, t2);
-    for (int i = 0; i < 3; ++i)
-      de2[i] = t1[i] + t2[i];
-    double r0 = 0, r1 = 0;
-    for (int i = 0; i < 3; ++i) {
-      r0 += dd[i] * e1[i] + d[i] * de1[i];
-      r1 += dd[i] * e2[i] + d[i] * de2[i];
-    }
-    dRes[0][j] = r0;
-    dRes[1][j] = r1;
-  }
+  kinfit::approachResiduals(ap, v, fVtxAxis[q], res, dRes);
 }
 
 TVector3 KinFitter::referencePoint(int q) const {

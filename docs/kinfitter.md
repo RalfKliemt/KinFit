@@ -248,15 +248,25 @@ c.getTrack(k); c.getPull(5 * k + j);
 - Start values: from the deepest vertex up, each from
   `KinFitVertexFinderField` with its tracks and its children's mothers
   (`setStartVertex(i, v)` overrides).
-- Derivatives: central differences; a track parameter re-evaluates only
-  that track, a vertex coordinate only the tracks at that vertex.
+- Derivatives (default analytic; `setNumericalDerivatives()` for the
+  numerical ones): track rows
+  from `KinFitTrajectory::closestApproachJacobian` as in `KinFitter`;
+  mother rows by the chain rule through the daughters' momenta, with the
+  derivatives of each mother trajectory w.r.t. its own state (decay
+  vertex, momentum, parent vertex) by central differences. Numerical:
+  central differences of the constraints for every parameter (a track
+  parameter re-evaluates only that track). On the Ξ⁻ toy, against a
+  Richardson-extrapolated reference (error per 1σ input change, relative
+  to the row): analytic 99 % < 1.2·10⁻⁹ (Bz) / 1.7·10⁻⁷ (By(z) map),
+  numerical 3.4·10⁻⁹ / 1.7·10⁻⁷; the fitted vertices of the two differ by
+  < 5·10⁻⁹ σ, χ² by < 2·10⁻¹¹. Analytic is 2.3–2.8× faster.
 - Same information as the sequential fit, used both ways: the primary
   vertex is the same (Ξ⁻ toy: identical rms), the decay vertices improve
   because the downstream ones also see the primary vertex (Ξ⁻ vertex
   rms −8 %, Λ −5 % in x, y). χ² and NDF equal those of the three
   sequential fits combined; the probability is flat, all pulls ≈ 1.
-- Cost (toy, 5 tracks, 3 vertices): below 1 ms per fit in a uniform field,
-  below 9 ms in a By(z) map (Runge-Kutta in every derivative).
+- Cost (toy, 5 tracks, 3 vertices, analytic): 0.18 ms per fit in a
+  uniform field, 1.2 ms in a By(z) map (numerical: 0.41 / 3.3 ms).
 - The fitted vertices of a chain are strongly correlated; the correlation
   determinant of their covariance is often 10⁻¹⁸ or smaller, so the
   inversion only requires positive definiteness there.

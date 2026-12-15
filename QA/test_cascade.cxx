@@ -34,7 +34,11 @@
 #include "KinFitter.h"
 
 #include <TGenPhaseSpace.h>
+
 #include <TH1D.h>
+
+#include <algorithm>
+#include <chrono>
 
 #include <memory>
 #include <string>
@@ -654,6 +658,164 @@ void runDoubleK0SGlobal(F fld) {
                 pull[3 * k + j]);
 }
 
+/** Reference Jacobian of constraints() by Richardson extrapolation of
+ *  central differences (steps h and h/2: error O(h^4)). */
+TMatrixD referenceJacobian(const KinFitDecayChain &c, const TMatrixD &a,
+                           const TMatrixD &xi, bool wrtVertex,
+                           const std::vector<double> &step) {
+  const TMatrixD &z = wrtVertex ? xi : a;
+  const int n = z.GetNrows();
+  const int rows = c.constraints(a, xi).GetNrows();
+  TMatrixD J(rows, n);
+  auto central = [&](int i, double h) {
+    TMatrixD zp(z), zm(z);
+    zp(i, 0) += h;
+    zm(i, 0) -= h;
+    const TMatrixD fp = wrtVertex ? c.constraints(a, zp) : c.constraints(zp, xi);
+    const TMatrixD fm = wrtVertex ? c.constraints(a, zm) : c.constraints(zm, xi);
+    return TMatrixD(fp - fm) * (1. / (2 * h));
+  };
+  for (int i = 0; i < n; ++i) {
+    const TMatrixD d1 = central(i, step[i]), d2 = central(i, 0.5 * step[i]);
+    for (int r = 0; r < rows; ++r)
+      J(r, i) = (4 * d2(r, 0) - d1(r, 0)) / 3.;
+  }
+  return J;
+}
+
+/** Relative errors of a Jacobian (D | E) against a reference: each row's
+ *  error |dJ_rc| sigma_c relative to the row's size sqrt(sum_c (J_rc
+ *  sigma_c)^2), i.e. the error of the predicted constraint change for
+ *  one-sigma changes of the inputs. */
+void jacobianErrors(const TMatrixD &J, const TMatrixD &Jref,
+                    const std::vector<double> &sigma,
+                    std::vector<double> &out) {
+  for (int r = 0; r < J.GetNrows(); ++r) {
+    double norm = 0;
+    for (int c = 0; c < J.GetNcols(); ++c)
+      norm += std::pow(Jref(r, c) * sigma[c], 2);
+    norm = std::sqrt(norm);
+    if (norm == 0)
+      continue;
+    for (int c = 0; c < J.GetNcols(); ++c)
+      if (J(r, c) != 0 || Jref(r, c) != 0) // skip structural zeros
+        out.push_back(std::abs(J(r, c) - Jref(r, c)) * sigma[c] / norm);
+  }
+}
+
+double quantile(std::vector<double> v, double q) {
+  if (v.empty())
+    return 0;
+  std::sort(v.begin(), v.end());
+  return v[std::min(v.size() - 1, (size_t)(q * v.size()))];
+}
+
+KinFitDecayChain xiChain(const std::vector<KinFitParticle> &t,
+                         const KinFitField &field, bool analytic) {
+  KinFitDecayChain c;
+  c.setField(field);
+  c.setNumericalDerivatives(!analytic);
+  const int pv = c.addVertex();
+  const int xv = c.addVertex(pv, kMassXi);
+  const int lv = c.addVertex(xv, toy::kMassLambda);
+  c.addTrack(lv, t[0]);
+  c.addTrack(lv, t[1]);
+  c.addTrack(xv, t[2]);
+  c.addTrack(pv, t[3]);
+  c.addTrack(pv, t[4]);
+  return c;
+}
+
+/** Analytic vs numerical derivatives of KinFitDecayChain on the Xi- chain:
+ *  Jacobian accuracy against a Richardson reference (at the start values),
+ *  differences of the fit results, time per fit. */
+void runDerivativePrecision(F fld) {
+  const auto field = makeField(fld);
+  TRandom3 rnd(230);
+  const int nEvents = 100;
+  std::vector<double> errA, errN;
+  double maxDv = 0, maxDchi2 = 0, maxDcov = 0, maxDpull = 0;
+  double tA = 0, tN = 0;
+  int nBoth = 0, nA = 0, nN = 0;
+  for (int e = 0; e < nEvents; ++e) {
+    const XiEvent ev = xiEvent(*field, rnd);
+    const std::vector<KinFitParticle> t = xiTracks(ev, *field, &rnd);
+    KinFitDecayChain ca = xiChain(t, *field, true);
+    KinFitDecayChain cn = xiChain(t, *field, false);
+    // Jacobians at the start values
+    TMatrixD a, xi;
+    if (ca.getStartValues(a, xi)) {
+      std::vector<double> sA, sX(xi.GetNrows(), 0.1); // vertex scale 0.1 mm
+      for (const KinFitParticle &p : t)
+        for (int j = 0; j < 5; ++j)
+          sA.push_back(std::sqrt(p.getCovariance()(j, j)));
+      std::vector<double> hA(sA), hX(sX);
+      for (double &h : hA)
+        h *= 0.1; // Richardson: truncation O(h^4), least rounding noise
+      for (double &h : hX)
+        h *= 0.1; // Richardson: truncation O(h^4), least rounding noise
+      const TMatrixD Dref = referenceJacobian(ca, a, xi, false, hA);
+      const TMatrixD Eref = referenceJacobian(ca, a, xi, true, hX);
+      TMatrixD DA, EA, DN, EN;
+      if (ca.derivatives(a, xi, DA, EA) && cn.derivatives(a, xi, DN, EN)) {
+        jacobianErrors(DA, Dref, sA, errA);
+        jacobianErrors(EA, Eref, sX, errA);
+        jacobianErrors(DN, Dref, sA, errN);
+        jacobianErrors(EN, Eref, sX, errN);
+      }
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    const bool okA = ca.fit();
+    auto t1 = std::chrono::steady_clock::now();
+    const bool okN = cn.fit();
+    auto t2 = std::chrono::steady_clock::now();
+    tA += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    tN += std::chrono::duration<double, std::milli>(t2 - t1).count();
+    nA += okA;
+    nN += okN;
+    if (!okA || !okN)
+      continue;
+    ++nBoth;
+    maxDchi2 = std::max(maxDchi2, std::abs(ca.getChi2() - cn.getChi2()));
+    for (int k = 0; k < 3; ++k) {
+      const TMatrixD cA = ca.getVertexCovariance(k),
+                     cN = cn.getVertexCovariance(k);
+      for (int j = 0; j < 3; ++j) {
+        maxDv = std::max(maxDv, std::abs(ca.getVertex(k)[j] -
+                                         cn.getVertex(k)[j]) /
+                                    std::sqrt(cA(j, j)));
+        maxDcov = std::max(maxDcov, std::abs(cA(j, j) / cN(j, j) - 1));
+      }
+    }
+    for (int i = 0; i < 25; ++i)
+      if (ca.getPull(i) > -9999 && cn.getPull(i) > -9999)
+        maxDpull = std::max(maxDpull, std::abs(ca.getPull(i) - cn.getPull(i)));
+  }
+  kftest::info("%s: Jacobian error vs Richardson reference (per 1 sigma, "
+               "relative to the row; %zu non-zero entries):", name(fld),
+               errA.size());
+  kftest::info("  analytic : median %.1e, 99%% %.1e, max %.1e",
+               quantile(errA, 0.5), quantile(errA, 0.99), quantile(errA, 1.));
+  kftest::info("  numerical: median %.1e, 99%% %.1e, max %.1e",
+               quantile(errN, 0.5), quantile(errN, 0.99), quantile(errN, 1.));
+  kftest::info("fits: analytic %d, numerical %d converged of %d", nA, nN,
+               nEvents);
+  kftest::info("analytic - numerical: max |dv|/sigma %.1e, |dchi2| %.1e, "
+               "vertex variance rel. %.1e, |dpull| %.1e",
+               maxDv, maxDchi2, maxDcov, maxDpull);
+  kftest::info("time per fit: analytic %.2f ms, numerical %.2f ms",
+               tA / nEvents, tN / nEvents);
+  KF_CHECK(nA == nN && nBoth >= 0.97 * nEvents);
+  KF_CHECK(quantile(errA, 0.99) < 1e-6);
+  KF_CHECK(quantile(errN, 0.99) < 1e-6);
+  KF_CHECK(quantile(errA, 1.) < 1e-3);
+  KF_CHECK(quantile(errN, 1.) < 1e-3);
+  KF_CHECK(maxDv < 1e-2);
+  KF_CHECK(maxDchi2 < 1e-2);
+  KF_CHECK(maxDcov < 1e-3);
+  KF_CHECK(maxDpull < 1e-2);
+}
+
 } // namespace
 
 // Exact input: the V0 line is the truth line; no mother without a fit.
@@ -789,5 +951,9 @@ KF_TEST(xi_global_exact) {
 KF_TEST(xi_global_vs_sequential_Bz) { runXiGlobal(F::Bz); }
 KF_TEST(xi_global_vs_sequential_ByZ) { runXiGlobal(F::ByZ); }
 KF_TEST(double_k0s_global_ByZ) { runDoubleK0SGlobal(F::ByZ); }
+
+// Analytic vs numerical derivatives of the global fit.
+KF_TEST(chain_derivatives_Bz) { runDerivativePrecision(F::Bz); }
+KF_TEST(chain_derivatives_ByZ) { runDerivativePrecision(F::ByZ); }
 
 KF_TEST_MAIN()
