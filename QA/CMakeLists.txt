@@ -41,7 +41,7 @@ kinfit_add_test(test_trajectory
   CASES radius_and_turning_direction straight_lines helix_equals_runge_kutta
         closest_approach track_parameter_round_trip
         track_parameters_match_toy_helix closest_approach_jacobian
-        track_state_z_conversion)
+        track_state_z_conversion track_state_z_material)
 
 kinfit_add_test(test_vertexfinder
   LABELS core vertex

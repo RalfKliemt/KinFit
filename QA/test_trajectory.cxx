@@ -24,6 +24,7 @@
 #include "KinFitFieldByZ.h"
 #include "KinFitFieldFunction.h"
 #include "KinFitFieldUniform.h"
+#include "KinFitMaterial.h"
 #include "KinFitTrackStateZ.h"
 #include "KinFitTrajectory.h"
 
@@ -372,6 +373,121 @@ KF_TEST(track_state_z_conversion) {
                  std::sqrt(var / c(j, j)));
     KF_CHECK_NEAR(std::sqrt(var / c(j, j)), 1., 0.06);
   }
+}
+
+// Material between the vertex and the first measured plane: a proton from
+// z = -440 mm crosses 4 thin layers (1-4 % X0) in By = -1 T before its
+// state at z = 300 mm is measured. Toy: random kinks with the Highland
+// width and the mean energy loss at each layer. With the material the
+// converted parameters at the vertex have pulls N(0, 1) and no bias in 1/p;
+// without it the angle pulls are too wide and 1/p is biased.
+KF_TEST(track_state_z_material) {
+  const auto by = KinFitFieldUniform::By(-1.0);
+  KinFitMaterial mat;
+  mat.addUniformLayer(-360., 0.01);
+  mat.addUniformLayer(-320., 0.02);
+  // map layer: 4 % X0, 1 % in the last column (x > 160 mm, never
+  // reached by the toy tracks: a step in the map makes the energy loss
+  // of truth and estimate differ for tracks near it)
+  std::vector<float> tab(10 * 10, 0.04f);
+  for (int j = 0; j < 10; ++j)
+    tab[9 + 10 * j] = 0.01f;
+  mat.addLayer(-140., 200., 10, tab);
+  mat.addUniformLayer(0., 0.03);
+  KF_CHECK(mat.getNLayers() == 4);
+  KF_CHECK_NEAR(mat.radThick(2, 0., 0.), 0.04, 1e-7);
+  KF_CHECK_NEAR(mat.radThick(2, 170., -90.), 0.01, 1e-7);
+  KF_CHECK_NEAR(mat.radThick(2, 250., 0.), 0.04, 1e-7); // outside: centre bin
+  KF_CHECK(mat.layersBetween(300., -440.).front() == 3);
+  // Bethe-Bloch in silicon at minimum ionisation ~1.66 MeV cm^2/g
+  KF_CHECK_NEAR(KinFitMaterial::betheBlochSi(3.5 * 3.5), 1.66, 0.05);
+
+  const double mass = 938.272;
+  TMatrixD cov(5, 5);
+  const double sig[5] = {0.01, 0.01, 2e-5, 2e-5, 1e-3 / 800.};
+  for (int i = 0; i < 5; ++i)
+    cov(i, i) = sig[i] * sig[i];
+  TRandom3 rnd(17);
+  const int n = 1500;
+  double sumW[2][5] = {}, sumW2[2][5] = {};
+  int nOk[2] = {0, 0};
+  for (int ev = 0; ev < n; ++ev) {
+    const TVector3 v(rnd.Gaus(0, 0.3), rnd.Gaus(0, 0.3), -440.);
+    TVector3 p;
+    p.SetMagThetaPhi(rnd.Uniform(600, 1200), rnd.Uniform(0.15, 0.35),
+                     rnd.Uniform(-M_PI, M_PI));
+    const int q = ev % 2 ? 1 : -1;
+    double ref[5];
+    KF_CHECK(KinFitTrajectory(v, p, q, &by)
+                 .trackParameters(ref[0], ref[1], ref[2], ref[3], ref[4]));
+    // truth through the layers
+    TVector3 pos = v, mom = p;
+    for (int il = 0; il < mat.getNLayers(); ++il) {
+      const KinFitTrajectory t(pos, mom, q, &by);
+      const KinFitTrackStateZ a = stateAtZ(t, mat.getLayer(il).z, cov);
+      TVector3 d = a.getMomentum().Unit();
+      double s[5] = {a.getPosition().X(), a.getPosition().Y(), d.X() / d.Z(),
+                     d.Y() / d.Z(), 1. / t.getMomentum()};
+      double c[25] = {};
+      mat.multipleScattering(il, s, mass, 1., c);
+      // correlated kink in (tx, ty)
+      const double l11 = std::sqrt(c[12]), l21 = c[13] / l11;
+      const double l22 = std::sqrt(c[18] - l21 * l21);
+      const double g1 = rnd.Gaus(), g2 = rnd.Gaus();
+      s[2] += l11 * g1;
+      s[3] += l21 * g1 + l22 * g2;
+      const double pm = 1. / s[4];
+      const double e = std::sqrt(pm * pm + mass * mass) -
+                       mat.energyLoss(il, s, mass, 1.);
+      const double pn = std::sqrt(e * e - mass * mass);
+      pos = a.getPosition();
+      mom = TVector3(s[2], s[3], 1.).Unit() * pn;
+    }
+    const KinFitTrajectory last(pos, mom, q, &by);
+    const KinFitTrackStateZ exact = stateAtZ(last, 300., cov);
+    const TVector3 m0 = exact.getMomentum();
+    KinFitTrackStateZ st(exact.getPosition().X() + rnd.Gaus(0, sig[0]),
+                         exact.getPosition().Y() + rnd.Gaus(0, sig[1]), 300.,
+                         m0.X() / m0.Z() + rnd.Gaus(0, sig[2]),
+                         m0.Y() / m0.Z() + rnd.Gaus(0, sig[3]),
+                         q / m0.Mag() + rnd.Gaus(0, sig[4]), cov);
+    st.setReferenceZ(-440.);
+    for (int withMat = 0; withMat < 2; ++withMat) {
+      st.setMaterial(withMat ? &mat : nullptr);
+      KinFitParticle k;
+      if (!st.toParticle(k, mass, &by))
+        continue;
+      ++nOk[withMat];
+      const double got[5] = {1. / k.getMomentum(), k.getThetaRad(),
+                             k.getPhiRad(), k.getR(), k.getZ()};
+      const TMatrixD &c = k.getCovariance();
+      for (int i = 0; i < 5; ++i) {
+        double d = got[i] - ref[i];
+        if (i == 2)
+          d = std::remainder(d, 2 * M_PI);
+        const double w = d / std::sqrt(c(i, i));
+        sumW[withMat][i] += w;
+        sumW2[withMat][i] += w * w;
+      }
+    }
+  }
+  const char *names[5] = {"1/p", "theta", "phi", "R", "Z"};
+  for (int m = 0; m < 2; ++m) {
+    KF_CHECK(nOk[m] > 0.99 * n);
+    for (int i = 0; i < 5; ++i) {
+      const double mean = sumW[m][i] / nOk[m];
+      const double rms = std::sqrt(sumW2[m][i] / nOk[m] - mean * mean);
+      kftest::info("%s material, %-5s pull mean %+.3f width %.3f",
+                   m ? "with   " : "without", names[i], mean, rms);
+      if (m) {
+        KF_CHECK_NEAR(mean, 0., 0.1);
+        KF_CHECK_NEAR(rms, 1., 0.07);
+      }
+    }
+  }
+  // without the material: angles far too wide, 1/p biased
+  KF_CHECK(std::sqrt(sumW2[0][1] / nOk[0]) > 2.);
+  KF_CHECK(std::abs(sumW[0][0] / nOk[0]) > 0.5);
 }
 
 KF_TEST_MAIN()

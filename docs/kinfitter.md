@@ -148,6 +148,17 @@ TVector3 v = fitter.getVertex();                // + getVertexCovariance()
   low-pT track passes the axis twice. `toParticleAt(out, mass, field, v)`
   gives the tangent line at the closest approach to a point v (momentum at
   a known vertex, for fits without a field).
+- **Material between the first measurement and the vertex**
+  (`KinFitMaterial`: thin layers on z planes with X/X0 maps, e.g. the CBM
+  CA station maps): `state.setMaterial(&mat)` crosses the layers between
+  the state's plane and a vertex estimate (`setMaterialEndZ(z)`; default
+  the point of `toParticleAt`, else the reference z) before the
+  conversion: the state is transported layer by layer, the Highland
+  scattering covariance of the slopes is added and q/p corrected for the
+  mean (Bethe-Bloch) energy loss of the `mass` passed to `toParticle`. A
+  layer on the state's own plane is not added (a Kalman-filter state at
+  its first hit contains it). Order of use: one vertex estimate, the
+  conversion with the material up to it, then the fit.
 - **Momenta in a field:** kinematic and mass constraints use the momentum of
   each charged track at its point of closest approach to the fitted vertex
   (momentum conservation holds there, not at the track's reference point).

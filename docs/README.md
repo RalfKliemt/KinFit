@@ -27,7 +27,8 @@ their covariances, χ², fit probability and pulls.
 | `KinFitter` | The fitter: one kinematic constraint (4C, 3C, missing mass/particle) plus mass and common-vertex constraints |
 | `KinFitField`, `KinFitFieldUniform`, `KinFitFieldByZ`, `KinFitFieldByXZ`, `KinFitFieldGrid`, `KinFitFieldFunction` | Magnetic field models: B = 0, constant Bz/By, By(z) / By(x, z) histograms, 3D grid map, user function |
 | `KinFitTrajectory` | Track propagation in a field (exact helix if uniform, Runge-Kutta otherwise) |
-| `KinFitTrackStateZ` | Track state on a z plane (x, y, tx, ty, q/p + covariance) → `KinFitParticle` through the field |
+| `KinFitTrackStateZ` | Track state on a z plane (x, y, tx, ty, q/p + covariance) → `KinFitParticle` through the field (and material) |
+| `KinFitMaterial` | Thin material layers on z planes (X/X0 maps): multiple scattering and energy loss for `KinFitTrackStateZ` |
 | `KinFitVertexFinder` | Least-squares common point of straight tracks |
 | `KinFitVertexFinderField` | Common point of tracks in any field model (B = 0, constant Bz/By, maps, function) |
 | `KinFitDecayCandFinder` | Builds a decaying "mother" candidate (e.g. Λ) from its daughters and two vertices, as input for a 3C fit |
