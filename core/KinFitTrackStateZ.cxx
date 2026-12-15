@@ -54,23 +54,35 @@ bool KinFitTrackStateZ::kinFitParams(const double s[5],
     if (!std::isfinite(fZRef))
       return t.trackParameters(out[0], out[1], out[2], out[3], out[4]);
     // start the PCA search from the plane z = zRef
+    // Path limit (KinFitTrajectory::setMaxPathLength, 10 m): a state almost
+    // perpendicular to z (|tx|, |ty| >> 1) or curling away never reaches
+    // the plane within a sensible path; without the limit the Newton steps
+    // (dz / dir_z) send the Runge-Kutta transport along metres or
+    // kilometres, which took minutes per track.
+    const double maxPath = t.getMaxPathLength();
     TVector3 pos, dir;
     double sz = (fZRef - fZ) * n; // straight-line estimate
-    for (int i = 0; i < 50; ++i) {
+    bool reached = false;
+    for (int i = 0; i < 50 && !reached; ++i) {
+      if (std::abs(sz) > maxPath)
+        return false;
       t.propagate(sz, pos, dir);
       if (std::abs(dir.Z()) < 1e-6)
         return false;
       const double step = (pos.Z() - fZRef) / dir.Z();
       sz -= step;
-      if (std::abs(step) < 1e-9 * (1. + std::abs(sz)))
-        break;
+      reached = std::abs(step) < 1e-9 * (1. + std::abs(sz));
     }
+    if (!reached || std::abs(sz) > maxPath)
+      return false;
     t.propagate(sz, pos, dir);
     const KinFitTrajectory r(pos, p * dir, q, field);
     return r.trackParameters(out[0], out[1], out[2], out[3], out[4]);
   }
   TVector3 pos, dir;
-  t.closestApproach(*point, pos, dir);
+  const double sCA = t.closestApproach(*point, pos, dir);
+  if (std::abs(sCA) >= t.getMaxPathLength())
+    return false; // not reached within the path limit
   // tangent line through pos along dir, as KinFit (R, Z)
   const double th = dir.Theta(), ph = dir.Phi();
   const double sp = std::sin(ph), cp = std::cos(ph);

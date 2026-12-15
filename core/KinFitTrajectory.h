@@ -123,6 +123,14 @@ public:
 
   /** @brief Maximum Runge-Kutta step [mm] (non-uniform fields), default 5. */
   void setMaxStep(double val) { fMaxStep = val; }
+  /** @brief Longest path [mm] the searches (trackParameters,
+   * closestApproach) may follow from the reference point, default 10 m.
+   * A state far from what it should describe (e.g. a track almost
+   * perpendicular to z, or a curling one whose PCA is never reached)
+   * otherwise sends them along metres or kilometres of Runge-Kutta steps:
+   * trackParameters() then fails, closestApproach() stops at the limit. */
+  void setMaxPathLength(double val) { fMaxPath = val; }
+  double getMaxPathLength() const { return fMaxPath; }
 
   TVector3 getReferencePosition() const {
     return TVector3(fPos[0], fPos[1], fPos[2]);
@@ -142,6 +150,7 @@ private:
   double fCharge = 0;                 // [e]
   const KinFitField *fField = nullptr; // not owned, may be nullptr
   double fMaxStep = 5.;               // [mm]
+  double fMaxPath = 1e4;              // [mm], see setMaxPathLength()
   // track parameters (1/p, theta, phi, R, Z) if made by fromTrackParameters
   double fParams[5]{};
   bool fHasParams = false;
